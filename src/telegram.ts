@@ -265,7 +265,7 @@ async function enrichMetadataFromMAL(fallbackTitle: string, providerKey = ""): P
       // consulted below for synopsis only; they never replace MAL artwork.
       currentMetadata = {
         ...existing,
-        title: cleanSeriesTitle(result.title || query) || query,
+        title: query,
         synopsis: result.synopsis || "",
         poster: result.poster || "",
         thumbnail: result.poster || "",
