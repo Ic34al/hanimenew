@@ -650,7 +650,7 @@ async function uploadEpisode(key: string, requestedBy: number, forceResend = fal
             });
           };
           try {
-            const caption = (metadata?.title || resolved.title) + " Episode " + getEpisodeNumber(key) + " [Hanime]\n[Join: @Ongoing_Anime_Time]";
+            const caption = "<b>" + escapeHtml(metadata?.title || resolved.title) + " Episode " + escapeHtml(getEpisodeNumber(key)) + " [Hanime]</b>\n<b>[Join: @Ongoing_Anime_Time]</b>";
             let sentMessage: any;
             if (fileInfo.size > cloudBotApiLimitBytes && (process.env.TELEGRAM_USER_SESSION || "").trim()) {
               // Large files use the separate admin account over MTProto; preserve the original HD file.
