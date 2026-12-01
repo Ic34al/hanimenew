@@ -1,6 +1,6 @@
 import { Bot, InputFile } from "grammy";
 import { MongoClient } from "mongodb";
-import { mkdtemp, rm, stat, open } from "node:fs/promises";
+import { mkdtemp, rm, stat, open, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { rename } from "node:fs/promises";
@@ -337,74 +337,76 @@ async function remuxToMkv(input: string, dir: string): Promise<{file:string;size
   if (header.toString("hex") !== "1a45dfa3") throw new Error("FFmpeg output is not a valid Matroska container.");
   return {file:output,size:info.size};
 }
+type FfmpegCapture = { stderr: string; code: number | null; signal: NodeJS.Signals | null };
+
+async function runFfmpegCapture(args: string[], timeoutMs = 60_000): Promise<FfmpegCapture> {
+  if (!ffmpegPath) throw new Error("FFmpeg binary unavailable");
+  const logDir = await mkdtemp(join(tmpdir(), "hanime-ffmpeg-log-"));
+  const logPath = join(logDir, "stderr.log");
+  const logHandle = await open(logPath, "w");
+  let child: ReturnType<typeof spawn> | undefined;
+  try {
+    const result = await new Promise<{ code: number | null; signal: NodeJS.Signals | null }>((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        try { child?.kill("SIGKILL"); } catch { /* process may already have exited */ }
+        finish(new Error("FFmpeg timed out after " + Math.round(timeoutMs / 1000) + " seconds."));
+      }, timeoutMs);
+      const finish = (error?: Error, code: number | null = null, signal: NodeJS.Signals | null = null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (error) reject(error);
+        else resolve({ code, signal });
+      };
+      try {
+        // Redirect stderr to a file descriptor instead of a Node Pipe. This
+        // removes the libuv Pipe.onStreamRead path from FFmpeg diagnostics,
+        // which is the remaining pipe-backed child stream in this worker.
+        child = spawn(ffmpegPath!, args, { stdio: ["ignore", "ignore", logHandle.fd] });
+      } catch (error) {
+        finish(error instanceof Error ? error : new Error(String(error)));
+        return;
+      }
+      child.on("error", error => finish(new Error("FFmpeg could not start: " + error.message)));
+      child.on("close", (code, signal) => {
+        if (code === 0) finish(undefined, code, signal);
+        else finish(new Error("FFmpeg " + (signal ? "terminated by signal " + signal : "exit code " + String(code))), code, signal);
+      });
+    });
+    await logHandle.sync().catch(() => undefined);
+    const stderr = (await readFile(logPath, "utf8")).slice(-16000);
+    return { stderr, ...result };
+  } finally {
+    await logHandle.close().catch(() => undefined);
+    await rm(logDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
 async function probeVideoQuality(file: string): Promise<string> {
   if (!ffmpegPath) return "HD";
-  return new Promise(resolve => {
-    const child = spawn(ffmpegPath, ["-hide_banner", "-i", file], { stdio: ["ignore", "ignore", "pipe"] });
-    let stderr = "";
-    let settled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const finish = (quality: string) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      resolve(quality);
-    };
-    child.stderr?.on("data", chunk => { stderr = (stderr + chunk.toString()).slice(-16000); });
-    child.stderr?.on("error", error => {
-      console.warn("[worker] FFmpeg quality-probe stderr pipe failed; using HD fallback:", error.message);
-      try { child.kill("SIGKILL"); } catch { /* process may already have exited */ }
-      finish("HD");
-    });
-    child.on("error", error => {
-      console.warn("[worker] FFmpeg quality probe could not start; using HD fallback:", error.message);
-      finish("HD");
-    });
-    child.on("close", () => {
-      const match = stderr.match(/Video:.*?(\d{3,4})x(\d{3,4})/s);
-      const height = match ? Number(match[2]) : 0;
-      finish(height >= 2000 ? "2160p" : height >= 1000 ? "1080p" : height >= 700 ? "720p" : height >= 450 ? "480p" : height >= 300 ? "360p" : "HD");
-    });
-    timer = setTimeout(() => {
-      try { child.kill("SIGKILL"); } catch { /* process may already have exited */ }
-      finish("HD");
-    }, 60_000);
-  });
+  try {
+    const result = await runFfmpegCapture(["-hide_banner", "-i", file], 60_000);
+    const match = result.stderr.match(/Video:.*?(\d{3,4})x(\d{3,4})/s);
+    const height = match ? Number(match[2]) : 0;
+    return height >= 2000 ? "2160p" : height >= 1000 ? "1080p" : height >= 700 ? "720p" : height >= 450 ? "480p" : height >= 300 ? "360p" : "HD";
+  } catch (error) {
+    console.warn("[worker] FFmpeg quality probe failed; using HD fallback:", error);
+    return "HD";
+  }
 }
+
 async function probeDurationSeconds(file: string): Promise<number> {
-  return new Promise((resolve, reject) => {
-    if (!ffmpegPath) return reject(new Error("FFmpeg binary unavailable"));
-    const child = spawn(ffmpegPath, ["-hide_banner", "-i", file], { stdio: ["ignore", "ignore", "pipe"] });
-    let stderr = "";
-    let settled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const finish = (error?: Error, duration?: number) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      if (error) reject(error);
-      else resolve(duration as number);
-    };
-    child.stderr?.on("data", chunk => { stderr = (stderr + chunk.toString()).slice(-12000); });
-    child.stderr?.on("error", error => {
-      try { child.kill("SIGKILL"); } catch { /* process may already have exited */ }
-      finish(new Error("FFmpeg duration-probe stderr pipe failed: " + error.message));
-    });
-    child.on("error", error => finish(new Error("FFmpeg duration probe could not start: " + error.message)));
-    child.on("close", (code, signal) => {
-      const match = stderr.match(/Duration:\s*(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)/);
-      if (!match) {
-        const reason = signal ? "signal " + signal : "exit code " + String(code);
-        return finish(new Error("Could not determine video duration (" + reason + "); FFmpeg stderr: " + (stderr.slice(-1200) || "no stderr captured")));
-      }
-      finish(undefined, Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]));
-    });
-    timer = setTimeout(() => {
-      try { child.kill("SIGKILL"); } catch { /* process may already have exited */ }
-      finish(new Error("FFmpeg duration probe timed out after 60 seconds."));
-    }, 60_000);
-  });
+  const result = await runFfmpegCapture(["-hide_banner", "-i", file], 60_000);
+  const match = result.stderr.match(/Duration:\s*(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)/);
+  if (!match) throw new Error("Could not determine video duration; FFmpeg stderr: " + (result.stderr.slice(-1200) || "no stderr captured"));
+  return Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
 }
+
+function runFfmpeg(args: string[], timeoutMs = 45 * 60 * 1000): Promise<void> {
+  return runFfmpegCapture(args, timeoutMs).then(() => undefined);
+}
+
 async function compressForTelegram(input: string, targetBytes = cloudBotApiLimitBytes): Promise<{file:string;size:number;dir:string}> {
   if (!ffmpegPath) throw new Error("FFmpeg is required to compress this file below Telegram's upload limit.");
   const duration = await probeDurationSeconds(input);
