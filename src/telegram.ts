@@ -1,8 +1,6 @@
 import { Bot, InputFile } from "grammy";
 import { MongoClient } from "mongodb";
 import { mkdtemp, rm, stat, open } from "node:fs/promises";
-import { createWriteStream } from "node:fs";
-import { Writable } from "node:stream";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { rename } from "node:fs/promises";
@@ -520,21 +518,41 @@ async function downloadConvert(source: MediaSource, referer: string) {
         await response.body.cancel().catch(() => undefined);
         throw new Error("Source exceeds TELEGRAM_MAX_VIDEO_BYTES: " + contentLength);
       }
-      // Keep the download entirely in the Web Streams API. Bridging Fetch's
-      // Web ReadableStream through Readable.fromWeb() and node:stream.pipeline()
-      // has caused uncaught Node stream errors on the Heroku worker when an
-      // upstream response closes/aborts mid-transfer. pipeTo() propagates the
-      // failure as a rejected promise so the source can be marked failed and
-      // the next provider source can be tried without killing the worker.
-      const outputStream = createWriteStream(output, { flags: "wx" });
+      // Consume the Fetch Web stream directly and write each chunk through
+      // FileHandle.write(). Do not bridge a remote socket stream into a Node
+      // Writable: on Heroku/Node 22 a socket close during a long response can
+      // surface as an uncaught Pipe.onStreamRead error before pipeTo settles.
+      // Awaited writes keep every read/write failure inside this job's promise.
+      const reader = response.body.getReader();
+      const outputHandle = await open(output, "wx");
+      let downloadFailure: unknown;
       try {
-        await response.body.pipeTo(Writable.toWeb(outputStream));
+        while (true) {
+          const part = await reader.read();
+          if (part.done) break;
+          if (!part.value || part.value.byteLength === 0) continue;
+          const chunk = Buffer.from(part.value);
+          let offset = 0;
+          while (offset < chunk.length) {
+            const written = await outputHandle.write(chunk, offset, chunk.length - offset, null);
+            if (written.bytesWritten <= 0) throw new Error("Video file write made no progress.");
+            offset += written.bytesWritten;
+          }
+        }
       } catch (error) {
-        outputStream.destroy();
+        downloadFailure = error;
+        await reader.cancel().catch(() => undefined);
+      } finally {
+        reader.releaseLock();
+        await outputHandle.close().catch(closeError => {
+          if (!downloadFailure) downloadFailure = closeError;
+        });
+      }
+      if (downloadFailure) {
         await rm(output, { force: true });
-        const detail = error instanceof Error
-          ? error.name + ": " + error.message
-          : String(error);
+        const detail = downloadFailure instanceof Error
+          ? downloadFailure.name + ": " + downloadFailure.message
+          : String(downloadFailure);
         throw new Error("Video download stream failed safely (source " + finalUrl.hostname + "): " + detail);
       }
       const downloaded = await stat(output);
