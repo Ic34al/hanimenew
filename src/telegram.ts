@@ -16,8 +16,25 @@ import { sendLargeVideoWithUserSession } from "./mtproto-uploader";
 import { createEpisodeCard } from "./episode-card";
 
 console.log("[worker] boot", { node: process.version, platform: process.platform });
-process.on("uncaughtException", error => { console.error("[worker] uncaught exception:", error); process.exit(1); });
-process.on("unhandledRejection", reason => { console.error("[worker] unhandled rejection:", reason); process.exit(1); });
+process.on("uncaughtException", error => {
+  const detail = error as NodeJS.ErrnoException;
+  console.error("[worker] uncaught exception detail", {
+    name: detail?.name || "Error",
+    message: detail?.message || String(error),
+    code: detail?.code || null,
+    stack: detail?.stack || null,
+  });
+  process.exit(1);
+});
+process.on("unhandledRejection", reason => {
+  const detail = reason instanceof Error ? reason : new Error(String(reason));
+  console.error("[worker] unhandled rejection detail", {
+    name: detail.name,
+    message: detail.message,
+    stack: detail.stack || null,
+  });
+  process.exit(1);
+});
 
 const token = process.env.TELEGRAM_BOT_TOKEN;
 const mongoUrl = process.env.MONGODB_URL;
@@ -328,12 +345,26 @@ async function probeVideoQuality(file: string): Promise<string> {
   return new Promise(resolve => {
     const child = spawn(ffmpegPath, ["-hide_banner", "-i", file], { stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
+    let settled = false;
+    const finish = (quality: string) => {
+      if (settled) return;
+      settled = true;
+      resolve(quality);
+    };
     child.stderr.on("data", chunk => { stderr = (stderr + chunk.toString()).slice(-16000); });
-    child.on("error", () => resolve("HD"));
+    child.stderr.on("error", error => {
+      console.error("[worker] FFmpeg quality-probe stderr stream failed:", error.message);
+      child.kill("SIGKILL");
+      finish("HD");
+    });
+    child.on("error", error => {
+      console.warn("[worker] FFmpeg quality probe could not start:", error.message);
+      finish("HD");
+    });
     child.on("close", () => {
       const match = stderr.match(/Video:.*?(\d{3,4})x(\d{3,4})/s);
       const height = match ? Number(match[2]) : 0;
-      resolve(height >= 2000 ? "2160p" : height >= 1000 ? "1080p" : height >= 700 ? "720p" : height >= 450 ? "480p" : height >= 300 ? "360p" : "HD");
+      finish(height >= 2000 ? "2160p" : height >= 1000 ? "1080p" : height >= 700 ? "720p" : height >= 450 ? "480p" : height >= 300 ? "360p" : "HD");
     });
   });
 }
@@ -342,12 +373,28 @@ async function probeDurationSeconds(file: string): Promise<number> {
     if (!ffmpegPath) return reject(new Error("FFmpeg binary unavailable"));
     const child = spawn(ffmpegPath, ["-hide_banner", "-i", file], { stdio: ["ignore", "ignore", "pipe"] });
     let stderr = "";
+    let settled = false;
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+    const finish = (duration: number) => {
+      if (settled) return;
+      settled = true;
+      resolve(duration);
+    };
     child.stderr.on("data", chunk => { stderr = (stderr + chunk.toString()).slice(-12000); });
-    child.on("error", reject);
+    child.stderr.on("error", error => {
+      console.error("[worker] FFmpeg duration-probe stderr stream failed:", error.message);
+      child.kill("SIGKILL");
+      fail(new Error("FFmpeg duration-probe stderr stream failed: " + error.message));
+    });
+    child.on("error", error => fail(new Error("FFmpeg duration probe could not start: " + error.message)));
     child.on("close", () => {
       const match = stderr.match(/Duration:\s*(\d{2}):(\d{2}):(\d{2}(?:\.\d+)?)/);
-      if (!match) return reject(new Error("Could not determine video duration for size-targeted compression."));
-      resolve(Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]));
+      if (!match) return fail(new Error("Could not determine video duration for size-targeted compression."));
+      finish(Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]));
     });
   });
 }
@@ -402,6 +449,10 @@ function runFfmpeg(args: string[], timeoutMs = 45 * 60 * 1000): Promise<void> {
       if (error) reject(error); else resolve();
     };
     child.stderr.on("data", chunk => { stderr = (stderr + chunk.toString()).slice(-12000); });
+    child.stderr.on("error", error => {
+      child.kill("SIGKILL");
+      finish(new Error("FFmpeg stderr stream failed: " + error.message + "; stderr: " + (stderr.slice(-1800) || "no stderr captured")));
+    });
     const timer = setTimeout(() => {
       child.kill("SIGKILL");
       finish(new Error("FFmpeg timed out after " + Math.round(timeoutMs/1000) + "s; stderr: " + (stderr.slice(-1800) || "no stderr captured")));
