@@ -237,7 +237,10 @@ async function enrichMetadataFromMAL(fallbackTitle: string, providerKey = ""): P
     .replace(/\s+/g, " ")
     .trim();
   const providerTitle = (existing.title || fallbackTitle).trim();
-  const query = slugTitle.length >= 3 ? slugTitle : providerTitle;
+  const providerTitleIsSlug = !providerTitle || providerTitle.toLowerCase() === rawSlug.toLowerCase() || /-episode-\\d+(?:-id-\\d+)?$/i.test(providerTitle);
+  // Prefer the actual provider series title; only derive a title from the ID slug
+  // when the provider did not return a readable series name.
+  const query = !providerTitleIsSlug && providerTitle.length >= 3 ? providerTitle : slugTitle || providerTitle;
   if (!query) {
     console.warn("[mal] lookup skipped: provider returned no searchable series title");
     return;
