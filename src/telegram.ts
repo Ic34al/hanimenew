@@ -224,6 +224,11 @@ async function enrichSynopsisFromFallbackProviders(query: string): Promise<strin
   } catch (error) { console.warn("[synopsis] HentaiHaven fallback unavailable:", String(error)); }
   return "";
 }
+function hasRealSynopsis(value: unknown): boolean {
+  const synopsis = String(value || "").replace(/\s+/g, " ").trim();
+  if (synopsis.length < 40) return false;
+  return !/^(?:episode details unavailable\.?|synopsis unavailable\.?|no synopsis available\.?|not available\.?|n\/?a\.?|unknown)$/i.test(synopsis);
+}
 async function enrichMetadataFromMAL(fallbackTitle: string, providerKey = ""): Promise<void> {
   const clientId = (process.env.MAL_CLIENT_ID || process.env.MYANIMELIST_CLIENT_ID || process.env.MAL_API_CLIENT_ID || "").trim();
   const existing = currentMetadata || { title: fallbackTitle };
@@ -280,9 +285,9 @@ async function enrichMetadataFromMAL(fallbackTitle: string, providerKey = ""): P
     // MAL is optional: metadata failure must never stop a valid video upload.
     console.warn("[mal] lookup failed; continuing with provider metadata:", String(error));
   }
-  if (!String(currentMetadata?.synopsis || "").trim()) {
+  if (!hasRealSynopsis(currentMetadata?.synopsis)) {
     const synopsis = await enrichSynopsisFromFallbackProviders(query || existing.title || fallbackTitle);
-    if (synopsis) currentMetadata = { ...(currentMetadata || existing), synopsis };
+    if (hasRealSynopsis(synopsis)) currentMetadata = { ...(currentMetadata || existing), synopsis };
     else console.warn("[synopsis] no synopsis found on MAL, WatchHentai, or HentaiHaven");
   }
 }
@@ -587,7 +592,7 @@ async function uploadEpisode(key: string, requestedBy: number, forceResend = fal
         }
         const stickerId = process.env.PRIORITY_STICKER_ID || process.env.STICKER_ID || "";
         const infoCaption = buildInfoCaption(metadata, resolved.title, metadata?.episodeTitle || key);
-        if (hasEpisodeCard) {
+        if (hasVideoThumbnail) {
           try {
             await bot!.api.sendPhoto(destination, new InputFile(cardPath), { caption: infoCaption, parse_mode: "HTML" });
           } catch (photoError) {
@@ -697,8 +702,8 @@ async function uploadEpisode(key: string, requestedBy: number, forceResend = fal
           console.warn("[worker] mapped channel upload failed; falling back to MAIN_CHANNEL:", String(sendError));
           destination = mainChannel;
           // Re-send the info card to the fallback channel so the post sequence stays together.
-          if (metadata?.poster && /^https:\/\//i.test(metadata.poster)) {
-            await bot!.api.sendPhoto(destination, metadata.poster, { caption: infoCaption, parse_mode:"HTML" });
+          if (hasVideoThumbnail) {
+            await bot!.api.sendPhoto(destination, new InputFile(cardPath), { caption: infoCaption, parse_mode:"HTML" });
           }
           if (stickerId) { try { await bot!.api.sendSticker(destination, stickerId); } catch (e) { console.warn("[worker] fallback priority sticker failed:", String(e)); } }
           await sendWithCompressionFallback(destination);
