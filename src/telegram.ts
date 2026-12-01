@@ -33,18 +33,9 @@ process.on("unhandledRejection", reason => {
   process.exit(1);
 });
 
-// Accept both the documented names and common Heroku names used by earlier
-// deployments. Never log the secret values.
-const token = process.env.TELEGRAM_BOT_TOKEN || process.env.BOT_TOKEN || process.env.TG_BOT_TOKEN;
-const mongoUrl = process.env.MONGODB_URL || process.env.MONGODB_URI || process.env.MONGO_URI || process.env.MONGO_URL;
-const admins = new Set((process.env.TELEGRAM_ADMIN_IDS || process.env.ADMIN_IDS || process.env.ADMINS || "").split(",").map(x => x.trim()).filter(Boolean));
-console.log("[worker] startup config check", {
-  telegramTokenConfigured: Boolean(token),
-  mongoConfigured: Boolean(mongoUrl),
-  adminIdsConfigured: admins.size > 0,
-  tokenVariable: process.env.TELEGRAM_BOT_TOKEN ? "TELEGRAM_BOT_TOKEN" : process.env.BOT_TOKEN ? "BOT_TOKEN" : process.env.TG_BOT_TOKEN ? "TG_BOT_TOKEN" : "missing",
-  mongoVariable: process.env.MONGODB_URL ? "MONGODB_URL" : process.env.MONGODB_URI ? "MONGODB_URI" : process.env.MONGO_URI ? "MONGO_URI" : process.env.MONGO_URL ? "MONGO_URL" : "missing",
-});
+const token = process.env.TELEGRAM_BOT_TOKEN;
+const mongoUrl = process.env.MONGODB_URL;
+const admins = new Set((process.env.TELEGRAM_ADMIN_IDS || "").split(",").map(x => x.trim()).filter(Boolean));
 const telegramApiRoot = (process.env.TELEGRAM_API_ROOT || "https://api.telegram.org").replace(/\/+$/, "");
 const usesLocalBotApi = !telegramApiRoot.includes("api.telegram.org");
 const maxBytes = Number(process.env.TELEGRAM_MAX_VIDEO_BYTES || 1900 * 1024 * 1024);
