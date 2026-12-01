@@ -236,33 +236,32 @@ async function enrichMetadataFromMAL(fallbackTitle: string, providerKey = ""): P
     const result = await new MyAnimeList(clientId).findBestMatch(query);
     if (!result) {
       console.warn("[mal] no confident match for provider title:", query);
-      return;
+    } else {
+      // MAL is authoritative when it returns a confident match.
+      currentMetadata = {
+        ...existing,
+        title: result.title || query,
+        synopsis: result.synopsis || existing.synopsis,
+        poster: result.poster || existing.poster,
+        thumbnail: result.poster || existing.thumbnail || existing.poster,
+        genres: result.genres.length ? result.genres : (existing.genres || []),
+        year: result.year || existing.year,
+        studio: result.studio || existing.studio,
+        totalEpisodes: result.totalEpisodes || existing.totalEpisodes,
+        status: result.status || existing.status,
+        type: result.type || existing.type,
+        rating: result.rating || existing.rating,
+      };
+      console.info("[mal] matched:", result.title, {
+        poster: Boolean(result.poster),
+        synopsis: Boolean(result.synopsis),
+        genres: result.genres.length,
+        year: result.year || null,
+        studio: result.studio || null,
+        totalEpisodes: result.totalEpisodes || null,
+        status: result.status || null,
+      });
     }
-    // MAL is the authoritative series metadata source when it returns a match.
-    // Prefer its clean cover, synopsis and genres over incomplete provider scraps.
-    currentMetadata = {
-      ...existing,
-      title: result.title || query,
-      synopsis: result.synopsis || existing.synopsis,
-      poster: result.poster || existing.poster,
-      thumbnail: result.poster || existing.thumbnail || existing.poster,
-      genres: result.genres.length ? result.genres : (existing.genres || []),
-      year: result.year || existing.year,
-      studio: result.studio || existing.studio,
-      totalEpisodes: result.totalEpisodes || existing.totalEpisodes,
-      status: result.status || existing.status,
-      type: result.type || existing.type,
-      rating: result.rating || existing.rating,
-    };
-    console.info("[mal] matched:", result.title, {
-      poster: Boolean(result.poster),
-      synopsis: Boolean(result.synopsis),
-      genres: result.genres.length,
-      year: result.year || null,
-      studio: result.studio || null,
-      totalEpisodes: result.totalEpisodes || null,
-      status: result.status || null,
-    });
   } catch (error) {
     // MAL is optional: metadata failure must never stop a valid video upload.
     console.warn("[mal] lookup failed; continuing with provider metadata:", String(error));
