@@ -224,52 +224,57 @@ async function enrichSynopsisFromFallbackProviders(query: string): Promise<strin
   } catch (error) { console.warn("[synopsis] HentaiHaven fallback unavailable:", String(error)); }
   return "";
 }
+function cleanSeriesTitle(value: string): string {
+  let title = String(value || "").replace(/\\.[a-z0-9]{2,5}$/i, "").replace(/[_-]+/g, " ").replace(/\\s+/g, " ").trim();
+  // Provider episode names often append episode numbers, internal IDs, quality,
+  // or release labels. Keep only the series title for MAL lookup and display.
+  title = title.replace(/\\b(?:episode|ep)\\s*[-#]?\\s*0*\\d+\\b.*$/i, "");
+  title = title.replace(/\\b(?:id|video)\\s*[-#]?\\s*0*\\d+\\b.*$/i, "");
+  title = title.replace(/\\b(?:uncensored|censored|1080p|720p|480p|2160p|hd|full\\s*hd)\\b.*$/i, "");
+  return title.replace(/[\\s|–—,:;._-]+$/g, "").trim();
+}
 function hasRealSynopsis(value: unknown): boolean {
-  const synopsis = String(value || "").replace(/\s+/g, " ").trim();
+  const synopsis = String(value || "").replace(/\\s+/g, " ").trim();
   if (synopsis.length < 40) return false;
-  return !/^(?:episode details unavailable\.?|synopsis unavailable\.?|no synopsis available\.?|not available\.?|n\/?a\.?|unknown)$/i.test(synopsis);
+  return !/^(?:episode details unavailable\\.?|synopsis unavailable\\.?|no synopsis available\\.?|not available\\.?|n\\/?a\\.?|unknown)$/i.test(synopsis);
 }
 async function enrichMetadataFromMAL(fallbackTitle: string, providerKey = ""): Promise<void> {
   const clientId = (process.env.MAL_CLIENT_ID || process.env.MYANIMELIST_CLIENT_ID || process.env.MAL_API_CLIENT_ID || "").trim();
   const existing = currentMetadata || { title: fallbackTitle };
-  // Provider IDs are episode slugs, not anime titles. Strip the episode/ID
-  // suffix before asking MAL to search the series name.
-  const rawSlug = providerKey.replace(/^(?:watchhentai|hanime):/i, "").trim();
-  const slugTitle = rawSlug
-    .replace(/-episode-\d+(?:-id-\d+)?(?:-.*)?$/i, "")
-    .replace(/-(?:480p|720p|1080p|2160p).*$/i, "")
-    .replace(/[-_]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
-  const providerTitle = (existing.title || fallbackTitle).trim();
-  const providerTitleIsSlug = !providerTitle || providerTitle.toLowerCase() === rawSlug.toLowerCase() || /-episode-\\d+(?:-id-\\d+)?$/i.test(providerTitle);
-  // Prefer the actual provider series title; only derive a title from the ID slug
-  // when the provider did not return a readable series name.
-  const query = !providerTitleIsSlug && providerTitle.length >= 3 ? providerTitle : slugTitle || providerTitle;
+  const rawSlug = providerKey.replace(/^(?:watchhentai|hanime|hh):/i, "").trim();
+  const slugTitle = cleanSeriesTitle(rawSlug.replace(/\\.(?:mkv|mp4|avi)$/i, ""));
+  const providerTitle = cleanSeriesTitle(existing.title || fallbackTitle);
+  const query = providerTitle.length >= 3 ? providerTitle : slugTitle;
   if (!query) {
     console.warn("[mal] lookup skipped: provider returned no searchable series title");
     return;
   }
+
+  // Normalize the title immediately so provider episode/release text can never
+  // leak into the episode card, file name, progress text, or Telegram caption.
+  currentMetadata = { ...existing, title: query };
+
   if (clientId) try {
     const { MyAnimeList } = await import("./providers/myanimelist");
     const result = await new MyAnimeList(clientId).findBestMatch(query);
     if (!result) {
       console.warn("[mal] no confident match for provider title:", query);
     } else {
-      // MAL is authoritative when it returns a confident match.
+      // MAL owns all catalogue fields and the poster. Other providers are
+      // consulted below for synopsis only; they never replace MAL artwork.
       currentMetadata = {
         ...existing,
-        title: result.title || query,
+        title: cleanSeriesTitle(result.title || query) || query,
         synopsis: result.synopsis || existing.synopsis,
-        poster: result.poster || existing.poster,
-        thumbnail: result.poster || existing.thumbnail || existing.poster,
-        genres: result.genres.length ? result.genres : (existing.genres || []),
-        year: result.year || existing.year,
-        studio: result.studio || existing.studio,
-        totalEpisodes: result.totalEpisodes || existing.totalEpisodes,
-        status: result.status || existing.status,
-        type: result.type || existing.type,
-        rating: result.rating || existing.rating,
+        poster: result.poster || "",
+        thumbnail: result.poster || "",
+        genres: result.genres,
+        year: result.year,
+        studio: result.studio,
+        totalEpisodes: result.totalEpisodes,
+        status: result.status,
+        type: result.type,
+        rating: result.rating,
       };
       console.info("[mal] matched:", result.title, {
         poster: Boolean(result.poster),
@@ -282,11 +287,14 @@ async function enrichMetadataFromMAL(fallbackTitle: string, providerKey = ""): P
       });
     }
   } catch (error) {
-    // MAL is optional: metadata failure must never stop a valid video upload.
-    console.warn("[mal] lookup failed; continuing with provider metadata:", String(error));
+    // Metadata lookup failure must never stop a valid video upload.
+    console.warn("[mal] lookup failed; retaining cleaned title:", String(error));
   }
+
+  // Only synopsis may come from WatchHentai/HentaiHaven. Never copy their
+  // titles, posters, genres, ratings, or other metadata into the MAL card.
   if (!hasRealSynopsis(currentMetadata?.synopsis)) {
-    const synopsis = await enrichSynopsisFromFallbackProviders(query || existing.title || fallbackTitle);
+    const synopsis = await enrichSynopsisFromFallbackProviders(query);
     if (hasRealSynopsis(synopsis)) currentMetadata = { ...(currentMetadata || existing), synopsis };
     else console.warn("[synopsis] no synopsis found on MAL, WatchHentai, or HentaiHaven");
   }
