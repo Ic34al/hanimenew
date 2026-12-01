@@ -177,7 +177,18 @@ async function resolveSources(key: string): Promise<{ title: string; referer: st
     const sources = (result.sources || []).filter((s: any) => s.src)
       .map((s: any) => ({ url: validateSource(String(s.src)), label: String(s.label || s.type || "HentaiHaven source") }));
     if (!sources.length) throw new Error("HentaiHaven returned no downloadable video sources.");
-    return { title: String(info.title || decoded), referer: "https://hentaihaven.xxx/", sources };
+    currentMetadata = {
+      title: String(info.title || decoded.split("/")[0]),
+      synopsis: String(info.summary || ""),
+      poster: String(info.cover || ""),
+      thumbnail: String(info.cover || result.thumbnail || ""),
+      genres: Array.isArray(info.genres) ? info.genres.map((g: any) => String(g.name || "")).filter(Boolean) : [],
+      totalEpisodes: Number(info.totalEpisodes) > 0 ? Number(info.totalEpisodes) : undefined,
+      year: Number(info.released) > 1900 ? Number(info.released) : undefined,
+      episodeTitle: "Episode",
+      sourceUrl: "https://hentaihaven.xxx/watch/" + decoded.split("/")[0],
+    };
+    return { title: currentMetadata.title, referer: "https://hentaihaven.xxx/", sources };
   }
   throw new Error("Provider key required. Use watchhentai:<episode-slug>, hanime:<slug> or hh:<base64-episode-id>.");
 }
