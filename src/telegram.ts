@@ -449,37 +449,7 @@ async function compressForTelegram(input: string, targetBytes = cloudBotApiLimit
     throw error;
   }
 }
-function runFfmpeg(args: string[], timeoutMs = 45 * 60 * 1000): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (!ffmpegPath) return reject(new Error("FFmpeg binary is unavailable on this Heroku dyno; direct MP4 upload is still supported."));
-    const child = spawn(ffmpegPath, args, { stdio: ["ignore","ignore","pipe"] });
-    let stderr = "";
-    let settled = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const finish = (error?: Error) => {
-      if (settled) return;
-      settled = true;
-      if (timer) clearTimeout(timer);
-      if (error) reject(error); else resolve();
-    };
-    const failPipe = (error: Error) => {
-      try { child.kill("SIGKILL"); } catch { /* process may already have exited */ }
-      finish(new Error("FFmpeg stderr pipe failed: " + error.message + "; stderr: " + (stderr.slice(-1800) || "no stderr captured")));
-    };
-    child.stderr?.on("data", chunk => { stderr = (stderr + chunk.toString()).slice(-12000); });
-    child.stderr?.on("error", failPipe);
-    timer = setTimeout(() => {
-      try { child.kill("SIGKILL"); } catch { /* process may already have exited */ }
-      finish(new Error("FFmpeg timed out after " + Math.round(timeoutMs/1000) + "s; stderr: " + (stderr.slice(-1800) || "no stderr captured")));
-    }, timeoutMs);
-    child.on("error", error => finish(new Error("FFmpeg could not start: " + error.message)));
-    child.on("close", (code, signal) => {
-      if (code === 0) return finish();
-      const reason = signal ? "terminated by signal " + signal : "exit code " + String(code);
-      finish(new Error("FFmpeg " + reason + "; stderr: " + (stderr.slice(-2400) || "no stderr captured")));
-    });
-  });
-}
+
 async function downloadConvert(source: MediaSource, referer: string) {
   const dir = await mkdtemp(join(tmpdir(), "hanimenew-"));
   const output = join(dir, "episode.mp4");
