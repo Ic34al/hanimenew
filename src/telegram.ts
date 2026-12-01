@@ -201,7 +201,7 @@ async function enrichSynopsisFromFallbackProviders(query: string): Promise<strin
     for (const match of matches.slice(0, 5)) {
       try {
         const series = await watchHentai.series(match.slug);
-        const synopsis = String(series.synopsis || "").replace(/\\s+/g, " ").trim();
+        const synopsis = String(series.synopsis || "").replace(/\s+/g, " ").trim();
         if (synopsis.length > 20) {
           console.info("[synopsis] fallback found via WatchHentai", { title: series.title, length: synopsis.length });
           return synopsis;
@@ -214,7 +214,7 @@ async function enrichSynopsisFromFallbackProviders(query: string): Promise<strin
     for (const match of matches.slice(0, 5)) {
       try {
         const info = await haven.fetchInfo(match.id);
-        const synopsis = String(info.summary || "").replace(/\\s+/g, " ").trim();
+        const synopsis = String(info.summary || "").replace(/\s+/g, " ").trim();
         if (synopsis.length > 20) {
           console.info("[synopsis] fallback found via HentaiHaven", { title: info.title, length: synopsis.length });
           return synopsis;
@@ -592,7 +592,7 @@ async function uploadEpisode(key: string, requestedBy: number, forceResend = fal
         }
         const stickerId = process.env.PRIORITY_STICKER_ID || process.env.STICKER_ID || "";
         const infoCaption = buildInfoCaption(metadata, resolved.title, metadata?.episodeTitle || key);
-        if (hasVideoThumbnail) {
+        if (hasEpisodeCard) {
           try {
             await bot!.api.sendPhoto(destination, new InputFile(cardPath), { caption: infoCaption, parse_mode: "HTML" });
           } catch (photoError) {
@@ -641,7 +641,7 @@ async function uploadEpisode(key: string, requestedBy: number, forceResend = fal
             });
           };
           try {
-            const caption = (metadata?.title || resolved.title) + " Episode " + getEpisodeNumber(key) + " [Hanime]\\n[Join: @Ongoing_Anime_Time]";
+            const caption = (metadata?.title || resolved.title) + " Episode " + getEpisodeNumber(key) + " [Hanime]\n[Join: @Ongoing_Anime_Time]";
             let sentMessage: any;
             if (fileInfo.size > cloudBotApiLimitBytes && (process.env.TELEGRAM_USER_SESSION || "").trim()) {
               // Large files use the separate admin account over MTProto; preserve the original HD file.
@@ -702,7 +702,7 @@ async function uploadEpisode(key: string, requestedBy: number, forceResend = fal
           console.warn("[worker] mapped channel upload failed; falling back to MAIN_CHANNEL:", String(sendError));
           destination = mainChannel;
           // Re-send the info card to the fallback channel so the post sequence stays together.
-          if (hasVideoThumbnail) {
+          if (hasEpisodeCard) {
             await bot!.api.sendPhoto(destination, new InputFile(cardPath), { caption: infoCaption, parse_mode:"HTML" });
           }
           if (stickerId) { try { await bot!.api.sendSticker(destination, stickerId); } catch (e) { console.warn("[worker] fallback priority sticker failed:", String(e)); } }
