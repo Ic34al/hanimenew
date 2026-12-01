@@ -9,11 +9,9 @@
   "scripts": {
     "start": "tsx src/index.ts",
     "dev": "tsx watch src/index.ts",
-    "bot": "node dist/worker-bootstrap.js",
+    "bot": "tsx src/worker-bootstrap.ts",
     "bot:dev": "tsx watch src/telegram.ts",
-    "session:generate": "tsx scripts/generate-user-session.ts",
-    "build:worker": "esbuild src/worker-bootstrap.ts --bundle --platform=node --format=esm --packages=external --outfile=dist/worker-bootstrap.js --sourcemap",
-    "heroku-postbuild": "npm run build:worker"
+    "session:generate": "tsx scripts/generate-user-session.ts"
   },
   "peerDependencies": {},
   "dependencies": {
@@ -29,8 +27,7 @@
     "@types/node": "^22.10.2",
     "rss-parser": "^3.13.0",
     "teleproto": "^1.234.0",
-    "sharp": "^0.33.5",
-    "esbuild": "^0.24.2"
+    "sharp": "^0.33.5"
   },
   "engines": {
     "node": "22.x"
