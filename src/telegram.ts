@@ -575,9 +575,11 @@ async function uploadEpisode(key: string, requestedBy: number, forceResend = fal
         const thumbnailPath = join(video.dir, "telegram-thumbnail.jpg");
         const cardPath = join(video.dir, "episode-card.jpg");
         let hasVideoThumbnail = false;
+        let hasEpisodeCard = false;
         try {
           await createEpisodeCard({ title:metadata?.title || resolved.title, synopsis:metadata?.synopsis, genres:metadata?.genres, poster:metadata?.poster || metadata?.thumbnail, episode:metadata?.episodeTitle || "EPISODE", year:metadata?.year, studio:metadata?.studio, totalEpisodes:metadata?.totalEpisodes, status:metadata?.status }, cardPath, thumbnailPath);
           hasVideoThumbnail = true;
+          hasEpisodeCard = true;
           await log(key,"landscape_episode_card_generated",{ width:1280, height:720, thumbnailBytes:(await stat(thumbnailPath)).size });
         } catch(cardError) {
           console.warn("[worker] landscape card generation failed; using video frame thumbnail:",String(cardError));
@@ -585,7 +587,7 @@ async function uploadEpisode(key: string, requestedBy: number, forceResend = fal
         }
         const stickerId = process.env.PRIORITY_STICKER_ID || process.env.STICKER_ID || "";
         const infoCaption = buildInfoCaption(metadata, resolved.title, metadata?.episodeTitle || key);
-        if (hasVideoThumbnail) {
+        if (hasEpisodeCard) {
           try {
             await bot!.api.sendPhoto(destination, new InputFile(cardPath), { caption: infoCaption, parse_mode: "HTML" });
           } catch (photoError) {
