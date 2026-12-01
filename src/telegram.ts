@@ -253,7 +253,7 @@ async function enrichMetadataFromMAL(fallbackTitle: string, providerKey = ""): P
   // Normalize the title immediately so provider episode/release text can never
   // leak into the card title or filename. Artwork is MAL-only: do not silently
   // substitute a WatchHentai/HentaiHaven/Hanime poster when MAL has none.
-  currentMetadata = { ...existing, title: query, poster: "", thumbnail: "" };
+  currentMetadata = { ...existing, title: query, synopsis: "", poster: "", thumbnail: "" };
 
   if (clientId) try {
     const { MyAnimeList } = await import("./providers/myanimelist");
@@ -266,7 +266,7 @@ async function enrichMetadataFromMAL(fallbackTitle: string, providerKey = ""): P
       currentMetadata = {
         ...existing,
         title: cleanSeriesTitle(result.title || query) || query,
-        synopsis: result.synopsis || existing.synopsis,
+        synopsis: result.synopsis || "",
         poster: result.poster || "",
         thumbnail: result.poster || "",
         genres: result.genres,
