@@ -55,6 +55,19 @@ export async function getUserUploader(): Promise<TelegramClient> {
         autoReconnect: true,
         entityCache: { max: 256, ttl: 30 * 60 * 1000 },
       });
+      // Teleproto exposes a supported top-level transport/reconnect error hook.
+      // Attach it before connect so socket failures are reported with their
+      // original details and do not escape an internal client callback.
+      client.onError = async error => {
+        const detail = error as NodeJS.ErrnoException;
+        console.error("[mtproto] client transport error", {
+          name: detail?.name || "Error",
+          message: detail?.message || String(error),
+          code: detail?.code || null,
+          syscall: detail?.syscall || null,
+          stack: detail?.stack || null,
+        });
+      };
       await client.connect();
       if (!(await client.checkAuthorization())) {
         await client.disconnect().catch(() => undefined);
