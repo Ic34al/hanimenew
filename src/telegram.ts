@@ -251,8 +251,9 @@ async function enrichMetadataFromMAL(fallbackTitle: string, providerKey = ""): P
   }
 
   // Normalize the title immediately so provider episode/release text can never
-  // leak into the episode card, file name, progress text, or Telegram caption.
-  currentMetadata = { ...existing, title: query };
+  // leak into the card title or filename. Artwork is MAL-only: do not silently
+  // substitute a WatchHentai/HentaiHaven/Hanime poster when MAL has none.
+  currentMetadata = { ...existing, title: query, poster: "", thumbnail: "" };
 
   if (clientId) try {
     const { MyAnimeList } = await import("./providers/myanimelist");
