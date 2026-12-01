@@ -1,2 +1,2 @@
 web: npm start
-worker: npm run bot
+worker: node dist/worker-bootstrap.js
