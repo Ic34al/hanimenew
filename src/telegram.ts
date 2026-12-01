@@ -369,10 +369,10 @@ async function runFfmpegCapture(args: string[], timeoutMs = 60_000): Promise<Ffm
         return;
       }
       child.on("error", error => finish(new Error("FFmpeg could not start: " + error.message)));
-      child.on("close", (code, signal) => {
-        if (code === 0) finish(undefined, code, signal);
-        else finish(new Error("FFmpeg " + (signal ? "terminated by signal " + signal : "exit code " + String(code))), code, signal);
-      });
+      // FFmpeg's metadata-only invocation (-i without an output) normally
+      // exits non-zero after printing the input metadata. Return its exit
+      // status to the caller; only real encode jobs require code === 0.
+      child.on("close", (code, signal) => finish(undefined, code, signal));
     });
     await logHandle.sync().catch(() => undefined);
     const stderr = (await readFile(logPath, "utf8")).slice(-16000);
@@ -403,8 +403,12 @@ async function probeDurationSeconds(file: string): Promise<number> {
   return Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
 }
 
-function runFfmpeg(args: string[], timeoutMs = 45 * 60 * 1000): Promise<void> {
-  return runFfmpegCapture(args, timeoutMs).then(() => undefined);
+async function runFfmpeg(args: string[], timeoutMs = 45 * 60 * 1000): Promise<void> {
+  const result = await runFfmpegCapture(args, timeoutMs);
+  if (result.code !== 0) {
+    const reason = result.signal ? "terminated by signal " + result.signal : "exit code " + String(result.code);
+    throw new Error("FFmpeg " + reason + "; stderr: " + (result.stderr.slice(-2400) || "no stderr captured"));
+  }
 }
 
 async function compressForTelegram(input: string, targetBytes = cloudBotApiLimitBytes): Promise<{file:string;size:number;dir:string}> {
