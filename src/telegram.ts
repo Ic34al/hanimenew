@@ -181,13 +181,41 @@ async function resolveSources(key: string): Promise<{ title: string; referer: st
   }
   throw new Error("Provider key required. Use watchhentai:<episode-slug>, hanime:<slug> or hh:<base64-episode-id>.");
 }
+async function enrichSynopsisFromFallbackProviders(query: string): Promise<string> {
+  const cleanQuery = query.trim();
+  if (!cleanQuery) return "";
+  // Synopsis-only fallback order: WatchHentai first, then HentaiHaven.
+  try {
+    const matches = await watchHentai.search(cleanQuery);
+    for (const match of matches.slice(0, 5)) {
+      try {
+        const series = await watchHentai.series(match.slug);
+        const synopsis = String(series.synopsis || "").replace(/\\s+/g, " ").trim();
+        if (synopsis.length > 20) {
+          console.info("[synopsis] fallback found via WatchHentai", { title: series.title, length: synopsis.length });
+          return synopsis;
+        }
+      } catch (error) { console.warn("[synopsis] WatchHentai candidate failed:", String(error)); }
+    }
+  } catch (error) { console.warn("[synopsis] WatchHentai fallback unavailable:", String(error)); }
+  try {
+    const matches = await haven.fetchSearchResult(cleanQuery);
+    for (const match of matches.slice(0, 5)) {
+      try {
+        const info = await haven.fetchInfo(match.id);
+        const synopsis = String(info.summary || "").replace(/\\s+/g, " ").trim();
+        if (synopsis.length > 20) {
+          console.info("[synopsis] fallback found via HentaiHaven", { title: info.title, length: synopsis.length });
+          return synopsis;
+        }
+      } catch (error) { console.warn("[synopsis] HentaiHaven candidate failed:", String(error)); }
+    }
+  } catch (error) { console.warn("[synopsis] HentaiHaven fallback unavailable:", String(error)); }
+  return "";
+}
 async function enrichMetadataFromMAL(fallbackTitle: string, providerKey = ""): Promise<void> {
   const clientId = (process.env.MAL_CLIENT_ID || process.env.MYANIMELIST_CLIENT_ID || process.env.MAL_API_CLIENT_ID || "").trim();
   const existing = currentMetadata || { title: fallbackTitle };
-  if (!clientId) {
-    console.warn("[mal] lookup skipped: MAL_CLIENT_ID is not configured in the running worker");
-    return;
-  }
   // Provider IDs are episode slugs, not anime titles. Strip the episode/ID
   // suffix before asking MAL to search the series name.
   const rawSlug = providerKey.replace(/^(?:watchhentai|hanime):/i, "").trim();
@@ -203,7 +231,7 @@ async function enrichMetadataFromMAL(fallbackTitle: string, providerKey = ""): P
     console.warn("[mal] lookup skipped: provider returned no searchable series title");
     return;
   }
-  try {
+  if (clientId) try {
     const { MyAnimeList } = await import("./providers/myanimelist");
     const result = await new MyAnimeList(clientId).findBestMatch(query);
     if (!result) {
@@ -238,6 +266,11 @@ async function enrichMetadataFromMAL(fallbackTitle: string, providerKey = ""): P
   } catch (error) {
     // MAL is optional: metadata failure must never stop a valid video upload.
     console.warn("[mal] lookup failed; continuing with provider metadata:", String(error));
+  }
+  if (!String(currentMetadata?.synopsis || "").trim()) {
+    const synopsis = await enrichSynopsisFromFallbackProviders(query || existing.title || fallbackTitle);
+    if (synopsis) currentMetadata = { ...(currentMetadata || existing), synopsis };
+    else console.warn("[synopsis] no synopsis found on MAL, WatchHentai, or HentaiHaven");
   }
 }
 async function createVideoThumbnail(videoFile: string, outputFile: string): Promise<boolean> {
@@ -588,7 +621,7 @@ async function uploadEpisode(key: string, requestedBy: number, forceResend = fal
             });
           };
           try {
-            const caption = [`<b>${escapeHtml(metadata?.title || resolved.title)}</b>`, metadata?.episodeTitle || "Episode", `Quality: ${escapeHtml(source.label)}`].join("\n");
+            const caption = (metadata?.title || resolved.title) + " Episode " + getEpisodeNumber(key) + " [Hanime]\\n[Join: @Ongoing_Anime_Time]";
             let sentMessage: any;
             if (fileInfo.size > cloudBotApiLimitBytes && (process.env.TELEGRAM_USER_SESSION || "").trim()) {
               // Large files use the separate admin account over MTProto; preserve the original HD file.
