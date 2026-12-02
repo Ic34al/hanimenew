@@ -123,10 +123,10 @@ class HanimeNewWorker:
             raise ProviderError("Provider returned no usable video streams.")
         return {"title": str(fallback["title"]), "fallback": fallback, "sources": normalized}
 
-    async def upload_episode(self, key: str, requested_by: int, force: bool = False):
+    async def upload_episode(self, key: str, requested_by: int, force: bool = False, auto_create: bool = False, series_hint: str | None = None):
         async with self._active:
             mapping = await self.db.get_mapping(key)
-            destination = str((mapping or {}).get("channelId") or self.settings.main_channel or "")
+            destination = str((mapping or {}).get("channelId") or ("" if auto_create else self.settings.main_channel) or "")
             await self.db.claim_job(key, requested_by, force=force)
             workdir = Path(tempfile.mkdtemp(prefix="hanimenew-"))
             try:
@@ -145,6 +145,24 @@ class HanimeNewWorker:
                     destination = created["channel_id"]
                     invite_link = created["invite_link"]
                     await self.db.save_mapping(key, destination, invite_link=invite_link)
+                    # Map every episode in the selected series to this channel,
+                    # so selecting another episode later reuses the same channel.
+                    if series_hint and key.startswith("watchhentai:"):
+                        try:
+                            series_data = await self.wh.series(series_hint)
+                            for ep in series_data.get("episodes") or []:
+                                if ep.get("slug"):
+                                    await self.db.save_mapping("watchhentai:" + ep["slug"], destination, invite_link=invite_link)
+                        except Exception:
+                            LOG.exception("Could not pre-map all WatchHentai series episodes")
+                    elif series_hint and key.startswith("hh:"):
+                        try:
+                            series_data = await self.hh.series(series_hint)
+                            for ep in series_data.get("episodes") or []:
+                                if ep.get("slug"):
+                                    await self.db.save_mapping("hh:" + ep["slug"], destination, invite_link=invite_link)
+                        except Exception:
+                            LOG.exception("Could not pre-map all HentaiHaven series episodes")
                     await self.db.log(key, "dedicated_channel_created", {"channelId": destination})
                 source_error = None
                 final_video = None
@@ -285,13 +303,14 @@ class HanimeNewWorker:
             except Exception as exc:
                 await self._reply_error(message, "H-anime search", exc)
 
-        @self.bot.on_callback_query(filters.regex(r"^(series|upload)\\|"))
+        @self.bot.on_callback_query(filters.regex(r"^(series|upload)\|"))
         async def search_selection(_, query):
             if not query.from_user or query.from_user.id not in self.settings.admins:
                 return await query.answer("Not authorized.", show_alert=True)
             try:
-                parts = (query.data or "").split("|", 2)
-                action, provider, slug = parts
+                parts = (query.data or "").split("|", 3)
+                action, provider, slug = parts[:3]
+                series_hint = parts[3] if len(parts) > 3 else None
                 if action == "series":
                     if provider == "wh":
                         series = await self.wh.series(slug)
@@ -305,7 +324,7 @@ class HanimeNewWorker:
                         ep_slug = ep.get("slug") or ep.get("id")
                         if ep_slug:
                             label = f"EP {ep.get('number') or '?'} · {ep.get('title') or 'Episode'}"
-                            callback = f"upload|{prefix}|{ep_slug}"
+                            callback = f"upload|{prefix}|{ep_slug}|{slug}"
                             if len(callback.encode("utf-8")) <= 64:
                                 keyboard.append([InlineKeyboardButton(label[:60], callback_data=callback)])
                     if not keyboard:
@@ -319,7 +338,7 @@ class HanimeNewWorker:
                 key = f"{provider}:{slug}"
                 await query.answer("Starting episode upload…")
                 status_msg = await query.message.reply_text("Preparing selected episode. Creating a channel if no mapping exists…")
-                destination = await self.upload_episode(key, query.from_user.id)
+                destination = await self.upload_episode(key, query.from_user.id, auto_create=True, series_hint=series_hint)
                 await status_msg.edit_text(f"Upload completed. Destination: <code>{html.escape(destination)}</code>", parse_mode=ParseMode.HTML)
             except Exception as exc:
                 LOG.exception("Interactive /search selection failed")
