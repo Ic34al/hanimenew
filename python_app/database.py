@@ -15,7 +15,10 @@ class Database:
         self.client = AsyncIOMotorClient(
             uri, serverSelectionTimeoutMS=15000, connectTimeoutMS=10000, maxPoolSize=5
         )
-        self.db = self.client.get_default_database() or self.client["hanimenew"]
+        # PyMongo raises when the URI has no database path; the TypeScript
+        # worker's client.db() defaults to MongoDB's "test" database. Match
+        # that behavior instead of crashing during worker construction.
+        self.db = self.client.get_default_database("test")
         # These names intentionally match the current TypeScript HanimeNew worker.
         self.mappings = self.db["telegram_channel_mappings"]
         self.jobs = self.db["telegram_upload_jobs"]
