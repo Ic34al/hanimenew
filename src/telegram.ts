@@ -265,9 +265,16 @@ async function enrichMetadataFromMAL(fallbackTitle: string, providerKey = ""): P
   }
 
   // Normalize the title immediately so provider episode/release text can never
-  // leak into the card title or filename. Artwork is MAL-only: do not silently
-  // substitute a WatchHentai/HentaiHaven/Hanime poster when MAL has none.
-  currentMetadata = { ...existing, title: query, synopsis: "", poster: "", thumbnail: "" };
+  // leak into the card title or filename. Prefer the MAL poster, but retain the
+  // real provider poster as a fallback so a missing MAL image never blanks a card.
+  const providerPosterFallback = String(existing.poster || existing.thumbnail || "");
+  currentMetadata = {
+    ...existing,
+    title: query,
+    synopsis: "",
+    poster: providerPosterFallback,
+    thumbnail: providerPosterFallback,
+  };
 
   if (clientId) try {
     const { MyAnimeList } = await import("./providers/myanimelist");
@@ -275,14 +282,16 @@ async function enrichMetadataFromMAL(fallbackTitle: string, providerKey = ""): P
     if (!result) {
       console.warn("[mal] no confident match for provider title:", query);
     } else {
-      // MAL owns all catalogue fields and the poster. Other providers are
-      // consulted below for synopsis only; they never replace MAL artwork.
+      // MAL owns catalogue fields when available. Prefer its poster, then use
+      // the provider's actual series poster if MAL has no artwork for this title.
+      // Other providers remain synopsis-only for catalogue text.
+      const resolvedPoster = result.poster || providerPosterFallback;
       currentMetadata = {
         ...existing,
         title: query,
         synopsis: result.synopsis || "",
-        poster: result.poster || "",
-        thumbnail: result.poster || "",
+        poster: resolvedPoster,
+        thumbnail: resolvedPoster,
         genres: result.genres,
         year: result.year,
         studio: result.studio,
@@ -292,7 +301,8 @@ async function enrichMetadataFromMAL(fallbackTitle: string, providerKey = ""): P
         rating: result.rating,
       };
       console.info("[mal] matched:", result.title, {
-        poster: Boolean(result.poster),
+        poster: Boolean(result.poster || providerPosterFallback),
+        posterSource: result.poster ? "myanimelist" : providerPosterFallback ? "provider-fallback" : "none",
         synopsis: Boolean(result.synopsis),
         genres: result.genres.length,
         year: result.year || null,
