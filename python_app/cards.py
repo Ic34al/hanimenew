@@ -42,8 +42,12 @@ async def make_episode_card(title:str,episode:str,poster_url:str|None,output:Pat
     return output
 
 async def make_video_thumb(video:Path,output:Path,ffmpeg: str="ffmpeg")->Path|None:
-    proc=await asyncio.create_subprocess_exec(ffmpeg,"-hide_banner","-loglevel","error","-y","-ss","1","-i",str(video),"-frames:v","1","-vf","scale=320:320:force_original_aspect_ratio=decrease","-q:v","5",str(output),stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.PIPE)
-    _,err=await proc.communicate()
+    proc=await asyncio.create_subprocess_exec(ffmpeg,"-hide_banner","-loglevel","error","-y","-ss","1","-i",str(video),"-frames:v","1","-vf","scale=320:180:force_original_aspect_ratio=decrease,pad=320:180:(ow-iw)/2:(oh-ih)/2","-q:v","5",str(output),stdout=asyncio.subprocess.DEVNULL,stderr=asyncio.subprocess.PIPE)
+    try:
+        _,err=await proc.communicate()
+    except FileNotFoundError:
+        output.unlink(missing_ok=True)
+        return None
     if proc.returncode or not output.exists() or output.stat().st_size>=200*1024:
         output.unlink(missing_ok=True);return None
     return output
