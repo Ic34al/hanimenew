@@ -45,9 +45,11 @@ export async function createEpisodeCard(
   fullPath: string,
   thumbPath: string,
 ): Promise<void> {
-  const width = 1280;
-  const height = 720;
-  const posterWidth = 500;
+  // Render the existing 16:9 design at native 1080p. The SVG viewBox below
+  // keeps every existing layout coordinate aligned while increasing output detail.
+  const width = 1920;
+  const height = 1080;
+  const posterWidth = 750;
   let poster: Buffer | undefined;
 
   if (data.poster && /^https:\/\//i.test(data.poster)) {
@@ -106,7 +108,7 @@ export async function createEpisodeCard(
   const status = esc((data.status || "").slice(0, 18));
   const rating = Number.isFinite(data.rating) && Number(data.rating) > 0 ? Number(data.rating).toFixed(1) + "/10" : "";
 
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}">
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid meet">
     <defs>
       <linearGradient id="panel" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#f4efff"/></linearGradient>
       <linearGradient id="purple" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#5513a8"/><stop offset="1" stop-color="#8c28c7"/></linearGradient>
@@ -159,7 +161,7 @@ export async function createEpisodeCard(
   const layers: sharp.OverlayOptions[] = [];
   if (poster) {
     layers.push({
-      input: await sharp(poster).rotate().resize(posterWidth, height, { fit: "cover", position: "centre" }).jpeg({ quality: 90 }).toBuffer(),
+      input: await sharp(poster).rotate().resize(posterWidth, height, { fit: "cover", position: "centre", withoutEnlargement: true }).jpeg({ quality: 100, chromaSubsampling: "4:4:4" }).toBuffer(),
       left: 0,
       top: 0,
     });
@@ -168,6 +170,9 @@ export async function createEpisodeCard(
     layers.push({ input: fallback, left: 0, top: 0 });
   }
   layers.push({ input: Buffer.from(svg), left: 0, top: 0 });
-  await base.composite(layers).jpeg({ quality: 90, mozjpeg: true }).toFile(fullPath);
-  await sharp(fullPath).resize(320, 180, { fit: "cover" }).jpeg({ quality: 82, mozjpeg: true }).toFile(thumbPath);
+  // Keep the card's full 1920x1080 resolution for the channel post.
+  await base.composite(layers).jpeg({ quality: 96, chromaSubsampling: "4:4:4", mozjpeg: true }).toFile(fullPath);
+  // Telegram's video-thumbnail slot is deliberately small; the episode card
+  // above remains the high-resolution visual shown in the post.
+  await sharp(fullPath).resize(320, 180, { fit: "cover" }).jpeg({ quality: 88, mozjpeg: true }).toFile(thumbPath);
 }
