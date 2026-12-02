@@ -40,6 +40,17 @@ function wrapWords(value: string, maxChars: number, maxLines: number): string[] 
   return lines;
 }
 
+function fitMetadataText(value: string, maxWidth: number, baseFont = 18): { text: string; fontSize: number } {
+  const clean = value.trim();
+  if (!clean) return { text: "—", fontSize: baseFont };
+  const estimatedWidth = (text: string, fontSize: number) => text.length * fontSize * 0.57;
+  let fontSize = baseFont;
+  while (fontSize > 12 && estimatedWidth(clean, fontSize) > maxWidth) fontSize -= 1;
+  if (estimatedWidth(clean, fontSize) <= maxWidth) return { text: clean, fontSize };
+  const maxChars = Math.max(4, Math.floor(maxWidth / (fontSize * 0.57)) - 1);
+  return { text: clean.slice(0, maxChars).trimEnd() + "…", fontSize };
+}
+
 export async function createEpisodeCard(
   data: EpisodeCardData,
   fullPath: string,
@@ -73,12 +84,12 @@ export async function createEpisodeCard(
   const titleRaw = String(data.title || "H-Anime").trim().replace(/\b[a-z]/g, letter => letter.toUpperCase()).slice(0, 100);
   // Keep the title visually tied to the divider: centered in a fixed title band,
   // with a smaller two-line treatment only when the title genuinely needs it.
-  const rightTitleLines = wrapWords(titleRaw, 27, 2);
+  const rightTitleLines = wrapWords(titleRaw, 24, 2);
   const rightLongest = Math.max(1, ...rightTitleLines.map(line => line.length));
   // Fit inside the fixed title band (x=552..1222), never into the divider or header.
   const rightTitleFont = Math.max(25, Math.min(46, Math.floor(650 / (rightLongest * 0.59))));
   const rightTitleLineHeight = Math.round(rightTitleFont * 1.02);
-  const rightTitleStartY = rightTitleLines.length > 1 ? 108 : 153;
+  const rightTitleStartY = rightTitleLines.length > 1 ? 111 : 153;
   const rightTitleSvg = rightTitleLines.map((line, index) =>
     '<text x="552" y="' + (rightTitleStartY + index * rightTitleLineHeight) + '" font-size="' + rightTitleFont + '" font-weight="900" fill="#21103e">' + esc(line) + '</text>'
   ).join("");
@@ -111,9 +122,11 @@ export async function createEpisodeCard(
 
   const episodeNumber = episode.match(/\d+/)?.[0] || episode;
   const year = esc(data.year == null ? "" : String(data.year).slice(0, 8));
-  const studio = esc((data.studio || "").slice(0, 24));
+  const studioFit = fitMetadataText(data.studio || "", 150, 18);
+  const studio = esc(studioFit.text);
   const totalEpisodes = esc(data.totalEpisodes == null ? "" : String(data.totalEpisodes).slice(0, 8));
-  const status = esc((data.status || "").slice(0, 18));
+  const statusFit = fitMetadataText(data.status || "", 120, 18);
+  const status = esc(statusFit.text);
   const rating = Number.isFinite(data.rating) && Number(data.rating) > 0 ? Number(data.rating).toFixed(1) + "/10" : "";
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 1280 720" preserveAspectRatio="xMidYMid meet">
@@ -155,9 +168,9 @@ export async function createEpisodeCard(
       <line x1="895" y1="506" x2="895" y2="560" stroke="#c8b5dc"/>
       <line x1="1065" y1="506" x2="1065" y2="560" stroke="#c8b5dc"/>
       <text x="560" y="526" font-size="16" fill="#5e5270">YEAR</text><text x="560" y="553" font-size="20" font-weight="bold" fill="#171323">${year || "—"}</text>
-      <text x="725" y="526" font-size="16" fill="#5e5270">STUDIO</text><text x="725" y="553" font-size="18" font-weight="bold" fill="#171323">${studio.slice(0, 17) || "—"}</text>
+      <text x="725" y="526" font-size="16" fill="#5e5270">STUDIO</text><text x="725" y="553" font-size="${studioFit.fontSize}" font-weight="bold" fill="#171323">${studio}</text>
       <text x="915" y="526" font-size="16" fill="#5e5270">EPISODES</text><text x="915" y="553" font-size="20" font-weight="bold" fill="#171323">${totalEpisodes || "—"}</text>
-      <text x="1085" y="526" font-size="16" fill="#5e5270">STATUS</text><text x="1085" y="553" font-size="18" font-weight="bold" fill="#171323">${status || "—"}</text>\n      <text x="552" y="590" font-size="16" font-weight="bold" fill="#5e5270">${rating ? "RATING " + rating : ""}</text>
+      <text x="1085" y="526" font-size="16" fill="#5e5270">STATUS</text><text x="1085" y="553" font-size="${statusFit.fontSize}" font-weight="bold" fill="#171323">${status}</text>\n      <text x="552" y="590" font-size="16" font-weight="bold" fill="#5e5270">${rating ? "RATING " + rating : ""}</text>
       <text x="552" y="610" font-size="22" font-weight="900" fill="#7022b8">◆  Genres</text>
       ${genreSvg}
     </g>
