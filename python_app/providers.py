@@ -24,6 +24,11 @@ class Http:
 
 class HanimeProvider:
     SEARCH_URL = "https://guest.freeanimehentai.net/api/v11/search_hvs"
+    BASE_URL = "https://hanime.tv"
+    AUTH_URL = "https://auth.hanime.tv/api/v11/handshake"
+    KEY_SEED = b"htv-insecure-handshake-v1"
+    AAD = b"htv-insecure-v1"
+
     async def search(self, query: str, page: int = 1, per_page: int = 10) -> dict[str, Any]:
         payload = await Http().json(self.SEARCH_URL, headers={"Accept":"application/json","Referer":"https://hanime.tv/"})
         rows = payload if isinstance(payload, list) else payload.get("data", [])
@@ -31,7 +36,9 @@ class HanimeProvider:
         hits = []
         for row in rows:
             if not isinstance(row, dict): continue
-            searchable = " ".join(map(str, [row.get("name",""),row.get("slug",""),row.get("description",""),row.get("search_titles",""),*(row.get("titles") or [])])).casefold()
+            titles = row.get("titles") or []
+            if not isinstance(titles, list): titles = [str(titles)]
+            searchable = " ".join(map(str, [row.get("name",""),row.get("slug",""),row.get("description",""),row.get("search_titles",""),*titles])).casefold()
             if not q or q in searchable:
                 hits.append({"title":str(row.get("name") or ""), "slug":str(row.get("slug") or ""),
                     "poster":str(row.get("poster_url") or ""), "cover":str(row.get("cover_url") or ""),
@@ -40,51 +47,104 @@ class HanimeProvider:
         hits.sort(key=lambda x: int(x["raw"].get("created_at_unix") or 0), reverse=True)
         page=max(1,page); per_page=max(1,min(50,per_page)); total=len(hits)
         return {"results":hits[(page-1)*per_page:page*per_page],"total":total,"page":page,"pages":(total+per_page-1)//per_page}
+
+    @classmethod
+    def _seal(cls, payload: dict[str, Any]) -> str:
+        import base64, json, os
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        key = __import__("hashlib").sha256(cls.KEY_SEED).digest()
+        iv = os.urandom(12)
+        encrypted = AESGCM(key).encrypt(iv, json.dumps(payload, separators=(",", ":")).encode(), cls.AAD)
+        ciphertext, tag = encrypted[:-16], encrypted[-16:]
+        envelope = {"v":1,"alg":"AES-256-GCM",
+            "iv":base64.b64encode(iv).decode(),
+            "tag":base64.b64encode(tag).decode(),
+            "data":base64.b64encode(ciphertext).decode()}
+        return base64.b64encode(json.dumps(envelope,separators=(",", ":")).encode()).decode()
+
+    @classmethod
+    def _open(cls, token: str) -> dict[str, Any]:
+        import base64, json, hashlib
+        from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+        normalized = token.replace("-", "+").replace("_", "/")
+        normalized += "=" * (-len(normalized) % 4)
+        envelope = json.loads(base64.b64decode(normalized).decode())
+        decode = lambda value: base64.b64decode(value.replace("-", "+").replace("_", "/") + "=" * (-len(value) % 4))
+        iv, tag, data = decode(envelope["iv"]), decode(envelope["tag"]), decode(envelope["data"])
+        key = hashlib.sha256(cls.KEY_SEED).digest()
+        plaintext = AESGCM(key).decrypt(iv, data + tag, cls.AAD)
+        result = json.loads(plaintext.decode())
+        if not isinstance(result, dict):
+            raise ProviderError("Hanime handshake returned an invalid payload.")
+        return result
+
+    @staticmethod
+    def _collect_streams(payload: Any) -> list[dict[str, Any]]:
+        found: dict[str, dict[str, Any]] = {}
+        def walk(node: Any, depth: int = 0):
+            if depth > 10: return
+            if isinstance(node, dict):
+                kind = str(node.get("kind") or "").lower()
+                src = node.get("src") or node.get("url")
+                if isinstance(src, str) and src and kind not in {"promotion", "premium_alert"}:
+                    if src.startswith("/"): src = "https://hanime.tv" + src
+                    if src.startswith("https://"):
+                        found[src] = {"url":src,"label":str(node.get("label") or node.get("height") or "Hanime stream"),
+                                      "height":node.get("height"),
+                                      "headers":{"User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36",
+                                                 "Referer":"https://player.hanime.tv/","Origin":"https://player.hanime.tv"}}
+                for value in node.values(): walk(value, depth+1)
+            elif isinstance(node, list):
+                for value in node: walk(value, depth+1)
+        walk(payload)
+        return sorted(found.values(), key=lambda x:int(x.get("height") or 0), reverse=True)
+
     async def streams(self, slug: str) -> list[dict[str, Any]]:
-        # Try the legacy public video API first; some hosted IPs receive 403
-        # from the newer rapi manifest endpoint even for valid public slugs.
+        import hashlib, time
+        if not re.fullmatch(r"[A-Za-z0-9._-]+", slug):
+            raise ProviderError("Invalid Hanime video slug.")
+        timestamp = str(int(time.time()))
+        signature_input = f"{timestamp},Xkdi29,https://hanime.tv,mn2,{timestamp}"
+        signature = hashlib.sha256(signature_input.encode()).hexdigest()
+        payload = {"timestamp_unix":int(timestamp),"directive":"htv_player_handshake","slug":slug}
+        token = self._seal(payload)
         browser = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
-            "Accept": "application/json, text/plain, */*",
-            "Origin": "https://hanime.tv",
-            "Referer": "https://hanime.tv/",
+            "User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+            "Accept":"application/json, text/plain, */*",
+            "Accept-Language":"en-US,en;q=0.9",
+            "Origin":"https://hanime.tv",
+            "Referer":f"https://hanime.tv/videos/hentai/{slug}",
         }
-        last_error = None
-        async with aiohttp.ClientSession(timeout=Http.timeout, headers=browser) as session:
-            # Warm up the site session for providers that require browser cookies.
-            try:
-                async with session.get("https://hanime.tv/videos/hentai/" + quote(slug, safe="")) as warm:
-                    await warm.read()
-            except Exception:
-                pass
-            endpoints = [
-                ("https://hanime.tv/api/v8/video?id=" + quote(slug, safe=""), {}),
-            ]
-            import secrets, time
-            endpoints.append((
-                "https://hanime.tv/rapi/v7/videos_manifests/" + quote(slug, safe=""),
-                {"x-signature": secrets.token_hex(16), "x-time": str(int(time.time())), "x-signature-version": "web2"},
-            ))
-            for url, extra in endpoints:
+        timeout = aiohttp.ClientTimeout(total=35, connect=12)
+        async with aiohttp.ClientSession(timeout=timeout, headers=browser) as session:
+            # Establish site cookies before calling the dedicated auth host.
+            async with session.get(f"{self.BASE_URL}/videos/hentai/{quote(slug, safe='')}") as warm:
+                await warm.read()
+            headers = {
+                "Accept":"application/json",
+                "Content-Type":"application/json",
+                "Origin":"https://hanime.tv",
+                "Referer":f"https://hanime.tv/videos/hentai/{slug}",
+                "x-signature-version":"web2",
+                "x-signature":signature,
+                "x-time":timestamp,
+                "x-csrf-token":"null",
+            }
+            async with session.post(self.AUTH_URL, json={"token":token}, headers=headers) as response:
+                if response.status >= 400:
+                    body = (await response.text())[:240]
+                    raise ProviderError(f"Hanime handshake HTTP {response.status} from auth.hanime.tv: {body}")
+                response_token = response.headers.get("x-token")
+                if not response_token:
+                    raise ProviderError("Hanime handshake succeeded but response x-token header is missing.")
                 try:
-                    async with session.get(url, headers=extra) as response:
-                        if response.status >= 400:
-                            last_error = ProviderError(f"HTTP {response.status} from hanime.tv")
-                            continue
-                        payload = await response.json(content_type=None)
-                    manifest = payload.get("videos_manifest") or payload.get("data", {}).get("videos_manifest") or {}
-                    servers = manifest.get("servers") or []
-                    out = []
-                    for server in servers:
-                        for item in server.get("streams") or []:
-                            if item.get("url") and item.get("kind") not in ("premium_alert", "promotion"):
-                                out.append({"url": item["url"], "label": str(item.get("label") or item.get("height") or "Hanime stream"), "height": item.get("height")})
-                    if out:
-                        return sorted(out, key=lambda x: int(x.get("height") or 0), reverse=True)
-                    last_error = ProviderError("Hanime returned no downloadable streams for this video.")
+                    decoded = self._open(response_token)
                 except Exception as exc:
-                    last_error = exc
-        raise ProviderError(f"Hanime stream lookup failed: {last_error}")
+                    raise ProviderError(f"Hanime handshake response could not be decrypted: {type(exc).__name__}") from exc
+        streams = self._collect_streams(decoded)
+        if not streams:
+            raise ProviderError("Hanime handshake returned no normal video streams for this slug.")
+        return streams
 
 class WatchHentaiProvider:
     def __init__(self, base: str): self.base=base.rstrip("/")
