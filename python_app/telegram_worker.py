@@ -119,7 +119,7 @@ class HanimeNewWorker:
                 if "403" not in str(hanime_error) and "Cloudflare" not in str(hanime_error):
                     raise
                 import difflib
-                episode_match = re.search(r"(?:episode|ep)?\\s*(\\d{1,3})\\s*$", title, re.I)
+                episode_match = re.search(r"(?:episode|ep)?\s*(\d{1,3})\s*$", title, re.I)
                 if not episode_match:
                     raise ProviderError(
                         "Hanime is Cloudflare-blocked and this title has no clear episode number; "
