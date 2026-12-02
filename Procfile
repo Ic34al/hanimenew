@@ -1,2 +1,2 @@
 web: npm start
-worker: npm run bot
+worker: node --import=tsx src/worker-bootstrap.ts
