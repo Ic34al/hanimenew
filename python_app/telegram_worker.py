@@ -281,42 +281,76 @@ class HanimeNewWorker:
 
         @self.bot.on_message(filters.command("search"))
         async def search(_, message):
-            if not self._admin(message):
-                return await message.reply_text("Not authorized. Add your Telegram numeric user ID to ADMINS.")
             query = " ".join(message.command[1:]).strip()
             if not query:
-                return await message.reply_text("Usage: /search <title>\nExample: /search Kegareboshi")
-            # Keep /search fast and predictable: this command searches the
-            # WatchHentai catalogue only. Do not wait for unrelated Hanime or
-            # HentaiHaven HTTP requests before showing the results.
-            status = await message.reply_text(f"Searching WatchHentai for <b>{html.escape(query)}</b>…", parse_mode=ParseMode.HTML)
+                return await message.reply_text("Usage: /search <title>\\nExample: /search Kegareboshi")
+            if not self._admin(message):
+                return await message.reply_text(
+                    "Not authorized. Add your numeric Telegram user ID to TELEGRAM_ADMIN_IDS (or legacy ADMINS) in Heroku Config Vars."
+                )
+            # Respond immediately, then fetch all provider lists concurrently.
+            status = await message.reply_text(
+                f"🔎 Searching H-anime sources for <b>{html.escape(query)}</b>…",
+                parse_mode=ParseMode.HTML,
+            )
+            async def safe_search(label, awaitable):
+                try:
+                    return await asyncio.wait_for(awaitable, timeout=14), None
+                except Exception as exc:
+                    LOG.warning("%s search failed for %r: %s", label, query, exc)
+                    return None, exc
             try:
-                rows = await asyncio.wait_for(self.wh.search(query), timeout=18)
-                buttons = [
-                    [InlineKeyboardButton(
-                        (str(x.get("title") or "Untitled")[:48] + (f" · {x['episodeCount']} eps" if x.get("episodeCount") else ""))[:64],
-                        callback_data="series|wh|" + x["slug"],
-                    )]
-                    for x in rows[:10] if x.get("slug")
-                ]
+                results = await asyncio.gather(
+                    safe_search("WatchHentai", self.wh.search(query)),
+                    safe_search("Hanime", self.hanime.search(query, per_page=10)),
+                    safe_search("HentaiHaven", self.hh.search(query)),
+                )
+                watch, watch_error = results[0]
+                hanime, hanime_error = results[1]
+                haven, haven_error = results[2]
+                buttons = []
+                if watch:
+                    for item in watch[:8]:
+                        slug = str(item.get("slug") or "")
+                        if slug:
+                            label = "▶ WatchHentai · " + str(item.get("title") or "Untitled")
+                            buttons.append([InlineKeyboardButton(label[:60], callback_data="series|wh|" + slug)])
+                if hanime and isinstance(hanime, dict):
+                    for item in (hanime.get("results") or [])[:8]:
+                        slug = str(item.get("slug") or "")
+                        if slug:
+                            label = "🎬 Hanime · " + str(item.get("title") or "Untitled")
+                            buttons.append([InlineKeyboardButton(label[:60], callback_data="upload|hanime|" + slug)])
+                if haven:
+                    for item in haven[:8]:
+                        slug = str(item.get("slug") or "")
+                        if slug:
+                            label = "🔞 HentaiHaven · " + str(item.get("title") or "Untitled")
+                            buttons.append([InlineKeyboardButton(label[:60], callback_data="series|hh|" + slug)])
                 if not buttons:
+                    errors = [
+                        f"{name}: {str(err)[:180]}"
+                        for name, err in (
+                            ("WatchHentai", watch_error),
+                            ("Hanime", hanime_error),
+                            ("HentaiHaven", haven_error),
+                        ) if err
+                    ]
+                    detail = "\\n".join(errors) if errors else "All three providers returned no matching titles."
                     return await status.edit_text(
-                        f"No WatchHentai matches found for <b>{html.escape(query)}</b>. Try a shorter title or check the spelling.",
+                        f"No matching titles found for <b>{html.escape(query)}</b>.\\n\\n{html.escape(detail)}",
                         parse_mode=ParseMode.HTML,
                     )
                 await status.edit_text(
-                    f"<b>WatchHentai results for:</b> {html.escape(query)}\n\nSelect the correct series to see its episodes. Selecting an episode starts the upload automatically.",
+                    f"📚 <b>Search results:</b> {html.escape(query)}\\n"
+                    "Choose a result below. WatchHentai and HentaiHaven open episode lists; Hanime selections start the selected video upload.",
                     parse_mode=ParseMode.HTML,
                     reply_markup=InlineKeyboardMarkup(buttons),
                     disable_web_page_preview=True,
                 )
-            except asyncio.TimeoutError:
-                await status.edit_text("WatchHentai search timed out. Please try again in a moment.")
             except Exception as exc:
-                LOG.exception("WatchHentai /search failed")
-                detail = html.escape(str(exc)[:450])
-                await status.edit_text(f"WatchHentai search failed: {detail}")
-
+                LOG.exception("Interactive /search failed")
+                await status.edit_text(f"Search failed: {html.escape(str(exc)[:500])}")
         @self.bot.on_callback_query(filters.regex(r"^(series|upload)\|"))
         async def search_selection(_, query):
             if not query.from_user or query.from_user.id not in self.settings.admins:
