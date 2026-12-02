@@ -162,14 +162,43 @@ class HanimeNewWorker:
                     f"<b>Quality:</b> {html.escape(os.getenv('HANIME_QUALITY', '720'))}p</blockquote>"
                     f"\n<b>Genres:</b> {html.escape(', '.join(meta.get('genres') or [])[:300])}"
                 )
-                await self.publisher.send_card(destination, card, caption)
                 sticker = os.getenv("PRIORITY_STICKER_ID") or os.getenv("STICKER_ID")
-                if sticker:
-                    try:
-                        await self.bot.send_sticker(destination, sticker)
-                    except Exception:
-                        LOG.exception("Optional priority sticker send failed")
-                await self.publisher.send_video(destination, final_video, caption, thumb=thumb)
+
+                async def post_episode(target: str) -> None:
+                    # Keep the HanimeNew post order: information card, priority
+                    # sticker, then the actual episode file. Send as a document
+                    # so Telegram does not re-encode or alter the source quality.
+                    await self.publisher.send_card(target, card, caption)
+                    if sticker:
+                        try:
+                            await self.bot.send_sticker(target, sticker)
+                        except Exception:
+                            LOG.exception("Optional priority sticker send failed before episode")
+                    await self.publisher.send_video(
+                        target, final_video, caption, thumb=thumb, as_document=True
+                    )
+                    if sticker:
+                        try:
+                            await self.bot.send_sticker(target, sticker)
+                        except Exception:
+                            LOG.exception("Optional priority sticker send failed after episode")
+
+                try:
+                    await post_episode(destination)
+                except Exception:
+                    # A dedicated/mapped channel can become unavailable if its
+                    # permissions change. Preserve the post by falling back to
+                    # MAIN_CHANNEL, but never silently change destinations when
+                    # the configured main channel is the original target.
+                    if not self.settings.main_channel or destination == self.settings.main_channel:
+                        raise
+                    LOG.exception("Mapped channel post failed; retrying complete post in MAIN_CHANNEL")
+                    await self.db.log(key, "mapped_channel_fallback", {
+                        "from": destination, "to": self.settings.main_channel
+                    })
+                    destination = self.settings.main_channel
+                    await post_episode(destination)
+
                 await self.db.finish_job(key, "completed", channelId=destination, fileName=final_video.name)
                 await self.db.log(key, "upload_completed", {"channelId": destination, "bytes": final_video.stat().st_size})
                 return destination
