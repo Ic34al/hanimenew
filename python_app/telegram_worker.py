@@ -18,9 +18,10 @@ from .providers import WatchHentaiProvider, HanimeProvider, MyAnimeListProvider,
 from .media import download_video, FFmpeg
 from .cards import make_episode_card, make_video_thumb
 from .uploader import TelegramPublisher
+from .hentai_haven import HentaiHavenProvider
 
 LOG = logging.getLogger("hanimenew")
-KEY_RE = re.compile(r"^(watchhentai|hanime):([A-Za-z0-9._-]+)$")
+KEY_RE = re.compile(r"^(watchhentai|hanime):([A-Za-z0-9._-]+)$|^(hh):([A-Za-z0-9_+/=-]+)$")
 
 
 class HanimeNewWorker:
@@ -39,6 +40,7 @@ class HanimeNewWorker:
         self.db = Database(settings.mongo_url)
         self.wh = WatchHentaiProvider(settings.watchhentai_api)
         self.hanime = HanimeProvider()
+        self.hh = HentaiHavenProvider()
         self.mal = MyAnimeListProvider(settings.mal_client_id)
         self.ffmpeg = FFmpeg(threads=int(os.getenv("FFMPEG_THREADS", "2")))
         self.publisher = TelegramPublisher(self.bot, self.user)
@@ -70,7 +72,8 @@ class HanimeNewWorker:
         match = KEY_RE.fullmatch(key)
         if not match:
             raise ValueError("Use watchhentai:<episode-slug> or hanime:<video-slug>.")
-        provider, slug = match.groups()
+        provider = match.group(1) or match.group(3)
+        slug = match.group(2) or match.group(4)
         if provider == "watchhentai":
             data = await self.wh.watch(slug)
             sources = data.get("sources") or []
@@ -78,7 +81,7 @@ class HanimeNewWorker:
             fallback = {"title": data.get("seriesTitle") or data.get("title") or slug,
                         "synopsis": data.get("synopsis") or "", "poster": data.get("seriesPoster") or data.get("thumbnail") or "",
                         "genres": data.get("genres") or []}
-        else:
+        elif provider == "hanime":
             results = await self.hanime.search(slug, per_page=50)
             item = next((x for x in results["results"] if x.get("slug") == slug), None)
             if not item:
@@ -86,6 +89,11 @@ class HanimeNewWorker:
             normalized = [{"url": x["url"], "label": x.get("label") or "Hanime", "headers": {"Referer": "https://hanime.tv/"}} for x in await self.hanime.streams(slug)]
             fallback = {"title": item.get("title") or slug, "synopsis": item.get("description") or "",
                         "poster": item.get("poster") or item.get("cover") or "", "genres": item.get("tags") or []}
+        else:
+            data = await self.hh.sources(slug)
+            normalized = data.get("sources") or []
+            fallback = {"title": data.get("title") or "HentaiHaven Episode",
+                        "synopsis": "", "poster": data.get("poster") or "", "genres": []}
         normalized = [x for x in normalized if isinstance(x.get("url"), str) and urlparse(x["url"]).scheme in ("https", "http")]
         if not normalized:
             raise ProviderError("Provider returned no usable video streams.")
@@ -175,9 +183,10 @@ class HanimeNewWorker:
             query = " ".join(message.command[1:]).strip()
             if not query: return await message.reply_text("Usage: /search <H-anime title>")
             try:
-                hanime, watch = await asyncio.gather(
+                hanime, watch, haven = await asyncio.gather(
                     self.hanime.search(query, per_page=8),
                     self.wh.search(query),
+                    self.hh.search(query),
                     return_exceptions=True,
                 )
                 lines = []
@@ -185,8 +194,10 @@ class HanimeNewWorker:
                     lines += [f"🎬 Hanime: {x['title']}\n/upload hanime:{x['slug']}" for x in hanime["results"][:5]]
                 if not isinstance(watch, Exception):
                     lines += [f"▶ WatchHentai: {x['title']} ({x.get('episodeCount') or '?'} eps)\n/whseries {x['slug']}" for x in watch[:5]]
+                if not isinstance(haven, Exception):
+                    lines += [f"🔞 HentaiHaven: {x['title']}\n/hhseries {x['slug']}" for x in haven[:5]]
                 if not lines:
-                    errors = [str(x) for x in (hanime, watch) if isinstance(x, Exception)]
+                    errors = [str(x) for x in (hanime, watch, haven) if isinstance(x, Exception)]
                     return await message.reply_text("No matching results found. " + ("Provider details: " + "; ".join(errors)[:500] if errors else ""))
                 await message.reply_text("Search results (H-anime only):\n\n" + "\n\n".join(lines), disable_web_page_preview=True)
             except Exception as exc:
@@ -203,6 +214,18 @@ class HanimeNewWorker:
                 await message.reply_text("\n\n".join(f"{i}. {x['title']}\nSlug: {x['slug']}\n/whseries {x['slug']}" for i, x in enumerate(rows[:10], 1)))
             except Exception as exc:
                 await self._reply_error(message, "WatchHentai search", exc)
+
+        @self.bot.on_message(filters.command("hhseries"))
+        async def hhseries(_, message):
+            if not self._admin(message): return await message.reply_text("Not authorized.")
+            slug = " ".join(message.command[1:]).strip()
+            try:
+                series = await self.hh.series(slug)
+                lines = [f"{x['number']}. {html.escape(x['title'])}\n/upload hh:{x['slug']}" for x in series["episodes"][:35]]
+                await message.reply_text(f"<b>{html.escape(series['title'])}</b>\nEpisodes: {len(series['episodes'])}\n\n" + "\n".join(lines),
+                                         parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+            except Exception as exc:
+                await self._reply_error(message, "HentaiHaven series", exc)
 
         @self.bot.on_message(filters.command("whseries"))
         async def whseries(_, message):
