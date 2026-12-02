@@ -281,33 +281,41 @@ class HanimeNewWorker:
 
         @self.bot.on_message(filters.command("search"))
         async def search(_, message):
-            if not self._admin(message): return await message.reply_text("Not authorized.")
+            if not self._admin(message):
+                return await message.reply_text("Not authorized. Add your Telegram numeric user ID to ADMINS.")
             query = " ".join(message.command[1:]).strip()
-            if not query: return await message.reply_text("Usage: /search <H-anime title>")
+            if not query:
+                return await message.reply_text("Usage: /search <title>\nExample: /search Kegareboshi")
+            # Keep /search fast and predictable: this command searches the
+            # WatchHentai catalogue only. Do not wait for unrelated Hanime or
+            # HentaiHaven HTTP requests before showing the results.
+            status = await message.reply_text(f"Searching WatchHentai for <b>{html.escape(query)}</b>…", parse_mode=ParseMode.HTML)
             try:
-                hanime, watch, haven = await asyncio.gather(
-                    self.hanime.search(query, per_page=8),
-                    self.wh.search(query),
-                    self.hh.search(query),
-                    return_exceptions=True,
-                )
-                buttons = []
-                if not isinstance(hanime, Exception):
-                    buttons += [[InlineKeyboardButton("Hanime · " + x["title"][:42], callback_data="upload|hanime|" + x["slug"])] for x in hanime["results"][:5] if x.get("slug")]
-                if not isinstance(watch, Exception):
-                    buttons += [[InlineKeyboardButton("WatchHentai · " + x["title"][:42], callback_data="series|wh|" + x["slug"])] for x in watch[:5] if x.get("slug")]
-                if not isinstance(haven, Exception):
-                    buttons += [[InlineKeyboardButton("HentaiHaven · " + x["title"][:42], callback_data="series|hh|" + x["slug"])] for x in haven[:5] if x.get("slug")]
+                rows = await asyncio.wait_for(self.wh.search(query), timeout=18)
+                buttons = [
+                    [InlineKeyboardButton(
+                        (str(x.get("title") or "Untitled")[:48] + (f" · {x['episodeCount']} eps" if x.get("episodeCount") else ""))[:64],
+                        callback_data="series|wh|" + x["slug"],
+                    )]
+                    for x in rows[:10] if x.get("slug")
+                ]
                 if not buttons:
-                    errors = [str(x) for x in (hanime, watch, haven) if isinstance(x, Exception)]
-                    return await message.reply_text("No matching results found. " + ("Provider details: " + "; ".join(errors)[:500] if errors else ""))
-                await message.reply_text(
-                    "Choose a title. Series providers will show the available episodes next:",
+                    return await status.edit_text(
+                        f"No WatchHentai matches found for <b>{html.escape(query)}</b>. Try a shorter title or check the spelling.",
+                        parse_mode=ParseMode.HTML,
+                    )
+                await status.edit_text(
+                    f"<b>WatchHentai results for:</b> {html.escape(query)}\n\nSelect the correct series to see its episodes. Selecting an episode starts the upload automatically.",
+                    parse_mode=ParseMode.HTML,
                     reply_markup=InlineKeyboardMarkup(buttons),
                     disable_web_page_preview=True,
                 )
+            except asyncio.TimeoutError:
+                await status.edit_text("WatchHentai search timed out. Please try again in a moment.")
             except Exception as exc:
-                await self._reply_error(message, "H-anime search", exc)
+                LOG.exception("WatchHentai /search failed")
+                detail = html.escape(str(exc)[:450])
+                await status.edit_text(f"WatchHentai search failed: {detail}")
 
         @self.bot.on_callback_query(filters.regex(r"^(series|upload)\|"))
         async def search_selection(_, query):
