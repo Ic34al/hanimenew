@@ -64,7 +64,7 @@ export async function createEpisodeCard(
     }
   }
 
-  const titleRaw = (data.title || "H-Anime").trim().slice(0, 100);
+  const titleRaw = String(data.title || "H-Anime").trim().replace(/\b[a-z]/g, letter => letter.toUpperCase()).slice(0, 100);
   // Fit title text to its actual panel width and reserve a fixed safe area
   // above the season/episode strip so long titles never collide or clip.
   const rightTitleLines = wrapWords(titleRaw, 34, 3);
