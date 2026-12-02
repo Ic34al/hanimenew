@@ -239,18 +239,18 @@ async function enrichSynopsisFromFallbackProviders(query: string): Promise<strin
   return "";
 }
 function cleanSeriesTitle(value: string): string {
-  let title = String(value || "").replace(/\\.[a-z0-9]{2,5}$/i, "").replace(/[_-]+/g, " ").replace(/\\s+/g, " ").trim();
+  let title = String(value || "").replace(/\.[a-z0-9]{2,5}$/i, "").replace(/[_-]+/g, " ").replace(/\s+/g, " ").trim();
   // Provider episode names often append episode numbers, internal IDs, quality,
   // or release labels. Keep only the series title for MAL lookup and display.
-  title = title.replace(/\\b(?:episode|ep)\\s*[-#]?\\s*0*\\d+\\b.*$/i, "");
-  title = title.replace(/\\b(?:id|video)\\s*[-#]?\\s*0*\\d+\\b.*$/i, "");
-  title = title.replace(/\\b(?:uncensored|censored|1080p|720p|480p|2160p|hd|full\\s*hd)\\b.*$/i, "");
-  return title.replace(/[\\s|–—,:;._-]+$/g, "").trim();
+  title = title.replace(/\b(?:episode|ep)\s*[-#]?\s*0*\d+\b.*$/i, "");
+  title = title.replace(/\b(?:id|video)\s*[-#]?\s*0*\d+\b.*$/i, "");
+  title = title.replace(/\b(?:uncensored|censored|1080p|720p|480p|2160p|hd|full\s*hd)\b.*$/i, "");
+  return title.replace(/[\s|–—,:;._-]+$/g, "").trim();
 }
 function hasRealSynopsis(value: unknown): boolean {
-  const synopsis = String(value || "").replace(/\\s+/g, " ").trim();
+  const synopsis = String(value || "").replace(/\s+/g, " ").trim();
   if (synopsis.length < 40) return false;
-  return !/^(?:episode details unavailable\\.?|synopsis unavailable\\.?|no synopsis available\\.?|not available\\.?|n\\/?a\\.?|unknown)$/i.test(synopsis);
+  return !/^(?:episode details unavailable\.?|synopsis unavailable\.?|no synopsis available\.?|not available\.?|n\/?a\.?|unknown)$/i.test(synopsis);
 }
 async function enrichMetadataFromMAL(fallbackTitle: string, providerKey = ""): Promise<void> {
   const clientId = (process.env.MAL_CLIENT_ID || process.env.MYANIMELIST_CLIENT_ID || process.env.MAL_API_CLIENT_ID || "").trim();
