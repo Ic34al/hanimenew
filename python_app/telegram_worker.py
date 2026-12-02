@@ -11,6 +11,7 @@ from urllib.parse import urlparse
 
 from pyrogram import Client, filters
 from pyrogram.enums import ParseMode
+from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 from pyrogram.errors import FloodWait
 from .config import Settings
 from .database import Database
@@ -125,15 +126,26 @@ class HanimeNewWorker:
     async def upload_episode(self, key: str, requested_by: int, force: bool = False):
         async with self._active:
             mapping = await self.db.get_mapping(key)
-            destination = str((mapping or {}).get("channelId") or self.settings.main_channel)
-            if not destination:
-                raise RuntimeError("No channel mapped for this episode and MAIN_CHANNEL is not configured.")
+            destination = str((mapping or {}).get("channelId") or self.settings.main_channel or "")
             await self.db.claim_job(key, requested_by, force=force)
             workdir = Path(tempfile.mkdtemp(prefix="hanimenew-"))
             try:
                 await self.db.log(key, "source_lookup_started")
                 resolved = await self._resolve(key)
                 meta = await self._metadata(resolved["title"], resolved["fallback"])
+                invite_link = (mapping or {}).get("inviteLink") or ""
+                if not destination:
+                    if not self.user:
+                        raise RuntimeError("No channel is mapped. Set TELEGRAM_USER_SESSION so the user session can create the destination channel.")
+                    created = await self.publisher.create_dedicated_channel(
+                        str(meta.get("title") or resolved["title"]),
+                        str(meta.get("synopsis") or "")[:255],
+                        os.getenv("BOT_USERNAME", ""),
+                    )
+                    destination = created["channel_id"]
+                    invite_link = created["invite_link"]
+                    await self.db.save_mapping(key, destination, invite_link=invite_link)
+                    await self.db.log(key, "dedicated_channel_created", {"channelId": destination})
                 source_error = None
                 final_video = None
                 for source in resolved["sources"]:
@@ -162,26 +174,39 @@ class HanimeNewWorker:
                     f"<b>Quality:</b> {html.escape(os.getenv('HANIME_QUALITY', '720'))}p</blockquote>"
                     f"\n<b>Genres:</b> {html.escape(', '.join(meta.get('genres') or [])[:300])}"
                 )
-                sticker = os.getenv("PRIORITY_STICKER_ID") or os.getenv("STICKER_ID")
+                sticker = os.getenv("PRIORITY_STICKER_ID") or os.getenv("STICKER_ID") or "Moldy_Raptor_Hub_by_fStikBot"
+
+                async def post_priority_sticker(target: str) -> None:
+                    try:
+                        if sticker and sticker.startswith("Moldy_Raptor_Hub_by_fStikBot"):
+                            sticker_set = await self.bot.get_sticker_set("Moldy_Raptor_Hub_by_fStikBot")
+                            if not sticker_set.stickers:
+                                raise RuntimeError("Configured sticker pack is empty.")
+                            await self.bot.send_sticker(target, sticker_set.stickers[0].file_id)
+                        else:
+                            await self.bot.send_sticker(target, sticker)
+                    except Exception:
+                        LOG.exception("Priority sticker send failed; upload will continue")
 
                 async def post_episode(target: str) -> None:
-                    # Keep the HanimeNew post order: information card, priority
-                    # sticker, then the actual episode file. Send as a document
-                    # so Telegram does not re-encode or alter the source quality.
+                    # Required sequence: synopsis card -> priority sticker ->
+                    # join-channel card -> episode file -> priority sticker.
                     await self.publisher.send_card(target, card, caption)
-                    if sticker:
-                        try:
-                            await self.bot.send_sticker(target, sticker)
-                        except Exception:
-                            LOG.exception("Optional priority sticker send failed before episode")
+                    await post_priority_sticker(target)
+                    if invite_link:
+                        await self.bot.send_message(
+                            target,
+                            f"<b>Join {html.escape(str(meta.get('title') or resolved['title']))} channel</b>",
+                            parse_mode=ParseMode.HTML,
+                            reply_markup=InlineKeyboardMarkup([[
+                                InlineKeyboardButton("Join Channel", url=invite_link)
+                            ]]),
+                            disable_web_page_preview=True,
+                        )
                     await self.publisher.send_video(
                         target, final_video, caption, thumb=thumb, as_document=True
                     )
-                    if sticker:
-                        try:
-                            await self.bot.send_sticker(target, sticker)
-                        except Exception:
-                            LOG.exception("Optional priority sticker send failed after episode")
+                    await post_priority_sticker(target)
 
                 try:
                     await post_episode(destination)
@@ -242,19 +267,64 @@ class HanimeNewWorker:
                     self.hh.search(query),
                     return_exceptions=True,
                 )
-                lines = []
+                buttons = []
                 if not isinstance(hanime, Exception):
-                    lines += [f"🎬 Hanime: {x['title']}\n/upload hanime:{x['slug']}" for x in hanime["results"][:5]]
+                    buttons += [[InlineKeyboardButton("Hanime · " + x["title"][:42], callback_data="upload|hanime|" + x["slug"])] for x in hanime["results"][:5] if x.get("slug")]
                 if not isinstance(watch, Exception):
-                    lines += [f"▶ WatchHentai: {x['title']} ({x.get('episodeCount') or '?'} eps)\n/whseries {x['slug']}" for x in watch[:5]]
+                    buttons += [[InlineKeyboardButton("WatchHentai · " + x["title"][:42], callback_data="series|wh|" + x["slug"])] for x in watch[:5] if x.get("slug")]
                 if not isinstance(haven, Exception):
-                    lines += [f"🔞 HentaiHaven: {x['title']}\n/hhseries {x['slug']}" for x in haven[:5]]
-                if not lines:
+                    buttons += [[InlineKeyboardButton("HentaiHaven · " + x["title"][:42], callback_data="series|hh|" + x["slug"])] for x in haven[:5] if x.get("slug")]
+                if not buttons:
                     errors = [str(x) for x in (hanime, watch, haven) if isinstance(x, Exception)]
                     return await message.reply_text("No matching results found. " + ("Provider details: " + "; ".join(errors)[:500] if errors else ""))
-                await message.reply_text("Search results (H-anime providers):\n\n" + "\n\n".join(lines), disable_web_page_preview=True)
+                await message.reply_text(
+                    "Choose a title. Series providers will show the available episodes next:",
+                    reply_markup=InlineKeyboardMarkup(buttons),
+                    disable_web_page_preview=True,
+                )
             except Exception as exc:
                 await self._reply_error(message, "H-anime search", exc)
+
+        @self.bot.on_callback_query(filters.regex(r"^(series|upload)\\|"))
+        async def search_selection(_, query):
+            if not query.from_user or query.from_user.id not in self.settings.admins:
+                return await query.answer("Not authorized.", show_alert=True)
+            try:
+                parts = (query.data or "").split("|", 2)
+                action, provider, slug = parts
+                if action == "series":
+                    if provider == "wh":
+                        series = await self.wh.series(slug)
+                        prefix = "watchhentai"
+                    else:
+                        series = await self.hh.series(slug)
+                        prefix = "hh"
+                    rows = series.get("episodes") or []
+                    keyboard = []
+                    for ep in rows[:40]:
+                        ep_slug = ep.get("slug") or ep.get("id")
+                        if ep_slug:
+                            label = f"EP {ep.get('number') or '?'} · {ep.get('title') or 'Episode'}"
+                            callback = f"upload|{prefix}|{ep_slug}"
+                            if len(callback.encode("utf-8")) <= 64:
+                                keyboard.append([InlineKeyboardButton(label[:60], callback_data=callback)])
+                    if not keyboard:
+                        return await query.answer("No selectable episodes found.", show_alert=True)
+                    await query.message.edit_text(
+                        f"<b>{html.escape(series.get('title') or slug)}</b>\nSelect an episode:",
+                        parse_mode=ParseMode.HTML,
+                        reply_markup=InlineKeyboardMarkup(keyboard),
+                    )
+                    return await query.answer("Episode list ready")
+                key = f"{provider}:{slug}"
+                await query.answer("Starting episode upload…")
+                status_msg = await query.message.reply_text("Preparing selected episode. Creating a channel if no mapping exists…")
+                destination = await self.upload_episode(key, query.from_user.id)
+                await status_msg.edit_text(f"Upload completed. Destination: <code>{html.escape(destination)}</code>", parse_mode=ParseMode.HTML)
+            except Exception as exc:
+                LOG.exception("Interactive /search selection failed")
+                await query.answer("Selection failed; see bot reply.", show_alert=True)
+                await query.message.reply_text(f"Selection failed: {html.escape(str(exc)[:500])}")
 
         @self.bot.on_message(filters.command("whsearch"))
         async def whsearch(_, message):
