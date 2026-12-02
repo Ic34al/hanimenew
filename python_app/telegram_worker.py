@@ -21,7 +21,7 @@ from .uploader import TelegramPublisher
 from .hentai_haven import HentaiHavenProvider
 
 LOG = logging.getLogger("hanimenew")
-KEY_RE = re.compile(r"^(watchhentai|hanime):([A-Za-z0-9._-]+)$|^(hh):([A-Za-z0-9_+/=-]+)$")
+KEY_RE = re.compile(r"^(watchhentai|hanime):([A-Za-z0-9._-]+)$|^(hh):([A-Za-z0-9_+/=-]+|[A-Za-z0-9_-]+/[A-Za-z0-9_-]+)$")
 
 
 class HanimeNewWorker:
@@ -71,7 +71,7 @@ class HanimeNewWorker:
     async def _resolve(self, key: str) -> dict:
         match = KEY_RE.fullmatch(key)
         if not match:
-            raise ValueError("Use watchhentai:<episode-slug> or hanime:<video-slug>.")
+            raise ValueError("Use watchhentai:<episode-slug>, hanime:<video-slug> or hh:<series-slug>/<episode-slug>.")
         provider = match.group(1) or match.group(3)
         slug = match.group(2) or match.group(4)
         if provider == "watchhentai":
@@ -90,10 +90,24 @@ class HanimeNewWorker:
             fallback = {"title": item.get("title") or slug, "synopsis": item.get("description") or "",
                         "poster": item.get("poster") or item.get("cover") or "", "genres": item.get("tags") or []}
         else:
-            data = await self.hh.sources(slug)
+            import base64
+            if "/" in slug:
+                episode_path = slug
+            else:
+                try:
+                    episode_path = base64.b64decode(slug + "=" * (-len(slug) % 4)).decode("utf-8")
+                except Exception as exc:
+                    raise ProviderError("Invalid HentaiHaven episode ID; use hh:series-slug/episode-slug or the encoded provider ID.") from exc
+            parts = episode_path.split("/")
+            if len(parts) != 2 or any(not re.fullmatch(r"[A-Za-z0-9_-]+", part) for part in parts):
+                raise ProviderError("Invalid HentaiHaven episode path.")
+            series = await self.hh.series(parts[0])
+            encoded = base64.b64encode(episode_path.encode()).decode()
+            data = await self.hh.sources(encoded)
             normalized = data.get("sources") or []
-            fallback = {"title": data.get("title") or "HentaiHaven Episode",
-                        "synopsis": "", "poster": data.get("poster") or "", "genres": []}
+            fallback = {"title": series.get("title") or parts[0],
+                        "synopsis": series.get("synopsis") or "", "poster": series.get("poster") or data.get("poster") or "",
+                        "genres": []}
         normalized = [x for x in normalized if isinstance(x.get("url"), str) and urlparse(x["url"]).scheme in ("https", "http")]
         if not normalized:
             raise ProviderError("Provider returned no usable video streams.")
@@ -163,9 +177,10 @@ class HanimeNewWorker:
         async def start(_, message):
             await message.reply_text(
                 "HanimeNew Python/Pyrogram worker.\n"
-                "/search <H-anime title> — search Hanime and WatchHentai\n"
+                "/search <H-anime title> — search Hanime, WatchHentai and HentaiHaven\n"
                 "/whsearch <series title> — WatchHentai search\n"
-                "/whseries <slug> — list episodes\n"
+                "/whseries <slug> — list WatchHentai episodes
+                /hhseries <slug> — list HentaiHaven episodes\n"
                 "/upload <provider:slug> — upload episode\n"
                 "/resend <provider:slug> — intentional repost\n"
                 "/map <provider:slug> <channel-id> — map destination\n"
@@ -175,7 +190,7 @@ class HanimeNewWorker:
         @self.bot.on_message(filters.command("status"))
         async def status(_, message):
             if not self._admin(message): return await message.reply_text("Not authorized.")
-            await message.reply_text("HanimeNew Python worker is running. Providers: Hanime, WatchHentai, MAL enrichment. Upload queue: ready.")
+            await message.reply_text("HanimeNew Python worker is running. Providers: Hanime, WatchHentai, HentaiHaven, MAL enrichment. Upload queue: ready.")
 
         @self.bot.on_message(filters.command("search"))
         async def search(_, message):
@@ -199,7 +214,7 @@ class HanimeNewWorker:
                 if not lines:
                     errors = [str(x) for x in (hanime, watch, haven) if isinstance(x, Exception)]
                     return await message.reply_text("No matching results found. " + ("Provider details: " + "; ".join(errors)[:500] if errors else ""))
-                await message.reply_text("Search results (H-anime only):\n\n" + "\n\n".join(lines), disable_web_page_preview=True)
+                await message.reply_text("Search results (H-anime providers):\n\n" + "\n\n".join(lines), disable_web_page_preview=True)
             except Exception as exc:
                 await self._reply_error(message, "H-anime search", exc)
 
@@ -246,7 +261,7 @@ class HanimeNewWorker:
         async def upload(_, message):
             if not self._admin(message): return await message.reply_text("Not authorized.")
             key = " ".join(message.command[1:]).strip()
-            if not KEY_RE.fullmatch(key): return await message.reply_text("Usage: /upload watchhentai:<episode-slug> or /upload hanime:<video-slug>")
+            if not KEY_RE.fullmatch(key): return await message.reply_text("Usage: /upload watchhentai:<episode-slug>, hanime:<video-slug> or hh:<series-slug>/<episode-slug>")
             status_msg = await message.reply_text("Resolving H-anime source, checking MAL metadata, downloading and preparing the episode…")
             try:
                 destination = await self.upload_episode(key, message.from_user.id)
