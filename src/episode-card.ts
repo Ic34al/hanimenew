@@ -128,7 +128,6 @@ export async function createEpisodeCard(
     <text x="62" y="64" font-family="Arial,sans-serif" font-size="29" font-weight="900" fill="#fff">H-ANIME</text>
     <text x="190" y="64" font-family="Arial,sans-serif" font-size="25" font-weight="900" fill="#f04b9b">STREAM</text>
     <rect x="0" y="520" width="500" height="200" fill="url(#shade)"/>
-    ${leftTitleSvg}
     <rect x="42" y="652" width="416" height="50" rx="8" fill="#100d18" opacity=".72"/>
     <text x="250" y="686" text-anchor="middle" font-family="Arial,sans-serif" font-size="25" font-weight="900" fill="#fff">${season} <tspan fill="#ed55a0">•</tspan> <tspan fill="#ed55a0">${episode}</tspan></text>
 
