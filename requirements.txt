@@ -11,3 +11,4 @@ Pillow>=10.4.0
 feedparser>=6.0.11
 APScheduler>=3.10.4,<4
 python-dotenv>=1.0.1
+cryptography>=42.0.0
