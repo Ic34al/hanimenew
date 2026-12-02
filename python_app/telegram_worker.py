@@ -188,8 +188,8 @@ class HanimeNewWorker:
                 "HanimeNew Python/Pyrogram worker.\n"
                 "/search <H-anime title> — search Hanime, WatchHentai and HentaiHaven\n"
                 "/whsearch <series title> — WatchHentai search\n"
-                "/whseries <slug> — list WatchHentai episodes
-                /hhseries <slug> — list HentaiHaven episodes\n"
+                "/whseries <slug> — list WatchHentai episodes\n"
+                "/hhseries <slug> — list HentaiHaven episodes\n"
                 "/upload <provider:slug> — upload episode\n"
                 "/resend <provider:slug> — intentional repost\n"
                 "/map <provider:slug> <channel-id> — map destination\n"
