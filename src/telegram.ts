@@ -9,7 +9,7 @@ import ffmpegPath from "ffmpeg-static";
 import Hanime from "./providers/hanime";
 import { HentaiHaven } from "./providers/hentai-haven";
 import { WatchHentai } from "./providers/watchhentai";
-import { sendLargeVideoWithUserSession } from "./mtproto-uploader";
+import { createAnimeChannel, sendLargeVideoWithUserSession } from "./mtproto-uploader";
 import { createEpisodeCard } from "./episode-card";
 
 console.log("[worker] boot", { node: process.version, platform: process.platform });
@@ -814,6 +814,50 @@ async function uploadEpisode(key: string, requestedBy: number, forceResend = fal
     throw error;
   }
 }
+const channelCreationInFlight = new Map<string, Promise<{ channelId: string; inviteLink: string }>>();
+async function ensureWatchHentaiChannel(slug: string, title: string, synopsis: string) {
+  const mappingKey = "watchhentai-series:" + slug;
+  const existing = await mappings.findOne({ slug: mappingKey });
+  if (existing?.channelId) {
+    const series = await watchHentai.series(slug);
+    await Promise.all(series.episodes.map(ep =>
+      mappings.updateOne(
+        { slug: "watchhentai:" + ep.slug },
+        { $set: { slug: "watchhentai:" + ep.slug, channelId: existing.channelId, updatedAt: new Date() } },
+        { upsert: true }
+      )
+    ));
+    return { channelId: existing.channelId, inviteLink: String((existing as any).inviteLink || ""), reused: true };
+  }
+  const running = channelCreationInFlight.get(slug);
+  if (running) return { ...(await running), reused: true };
+  const creation = (async () => {
+    const me = await bot!.api.getMe();
+    if (!me.username) throw new Error("The Bot API account has no public username; cannot add it to the new channel.");
+    const created = await createAnimeChannel({
+      title: title + " | HanimeNew",
+      about: (synopsis || "Dedicated episode channel managed by HanimeNew.") + " | Managed by HanimeNew",
+      botUsername: me.username,
+    });
+    await mappings.updateOne(
+      { slug: mappingKey },
+      { $set: { slug: mappingKey, channelId: created.channelId, inviteLink: created.inviteLink, title, updatedAt: new Date() } },
+      { upsert: true }
+    );
+    const series = await watchHentai.series(slug);
+    for (const episode of series.episodes) {
+      await mappings.updateOne(
+        { slug: "watchhentai:" + episode.slug },
+        { $set: { slug: "watchhentai:" + episode.slug, channelId: created.channelId, updatedAt: new Date() } },
+        { upsert: true }
+      );
+    }
+    return created;
+  })();
+  channelCreationInFlight.set(slug, creation);
+  try { return { ...(await creation), reused: false }; }
+  finally { channelCreationInFlight.delete(slug); }
+}
 bot!.command("whsearch",async ctx=>{
   if(!isAdmin(ctx)) return ctx.reply("Not authorized.");
   const query=ctx.match.trim();
@@ -822,8 +866,23 @@ bot!.command("whsearch",async ctx=>{
     const results=await watchHentai.search(query);
     if(!results.length) return ctx.reply("No WatchHentai matches found.");
     const lines=results.slice(0,8).map((item,i)=>`${i+1}. ${item.title}\nSlug: ${item.slug}\nEpisodes: ${item.episodeCount || "?"}`);
-    return ctx.reply(lines.join("\n\n")+ "\n\nOpen a series with /whseries <slug>.");
+    return ctx.reply(lines.join("\n\n")+ "\n\nOpen a series with /whseries <slug>, or create/reuse its dedicated channel with /whchannel <slug>.");
   } catch(error) { return ctx.reply("WatchHentai search failed: "+String(error).slice(0,500)); }
+});
+bot!.command("whchannel",async ctx=>{
+  if(!isAdmin(ctx)) return ctx.reply("Not authorized.");
+  const slug=ctx.match.trim();
+  if(!slug || !/^[a-zA-Z0-9-]+$/.test(slug)) return ctx.reply("Usage: /whchannel <series-slug>");
+  await ctx.reply("Creating or checking the dedicated channel using the configured Teleproto user session…");
+  try {
+    const series=await watchHentai.series(slug);
+    const result=await ensureWatchHentaiChannel(slug,series.title,series.synopsis);
+    const invite=result.inviteLink ? "\\nInvite: "+result.inviteLink : "";
+    return ctx.reply((result.reused ? "Existing channel reused." : "Dedicated channel created.")+"\\nChannel ID: "+result.channelId+"\\nEpisode mappings saved: "+series.episodes.length+invite+"\\nUse /test watchhentai:<episode-slug> to upload an episode.",{link_preview_options:{is_disabled:true}});
+  } catch(error) {
+    console.error("[worker] dedicated channel setup failed:",String(error));
+    return ctx.reply("Dedicated channel setup failed; no episode upload was started. Check the Teleproto user-session configuration and channel permissions. Error: "+String(error).slice(0,450));
+  }
 });
 bot!.command("whseries",async ctx=>{
   if(!isAdmin(ctx)) return ctx.reply("Not authorized.");
