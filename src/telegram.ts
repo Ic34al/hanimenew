@@ -623,8 +623,11 @@ function buildInfoCaption(metadata: UploadMetadata | undefined, fallbackTitle: s
 function safeFilePart(value: string): string {
   return value.replace(/[\\/:*?"<>|]/g, "").replace(/\s+/g, " ").trim().slice(0, 180);
 }
+function titleCaseSeriesTitle(value: string): string {
+  return value.trim().toLocaleLowerCase().replace(/\b[a-z]/g, letter => letter.toLocaleUpperCase());
+}
 function episodeFileName(title: string, key: string): string {
-  return safeFilePart(title) + " Episode " + getEpisodeNumber(key) + ".mkv";
+  return safeFilePart(titleCaseSeriesTitle(title)) + " Episode " + getEpisodeNumber(key) + ".mkv";
 }
 async function uploadEpisode(key: string, requestedBy: number, forceResend = false) {
   currentMetadata = undefined;
