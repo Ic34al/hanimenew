@@ -33,11 +33,22 @@ class HanimeNewWorker:
             bot_token=settings.bot_token, workers=4, sleep_threshold=30,
         )
         self.user = None
+        self.user_session_error = None
         if settings.user_session:
-            self.user = Client(
-                "hanimenew_user", api_id=settings.api_id, api_hash=settings.api_hash,
-                session_string=settings.user_session, workers=2, sleep_threshold=30,
-            )
+            try:
+                self.user = Client(
+                    "hanimenew_user", api_id=settings.api_id, api_hash=settings.api_hash,
+                    session_string=settings.user_session, workers=2, sleep_threshold=30,
+                )
+            except Exception as exc:
+                # A Teleproto/Telethon string is not a Pyrogram session string.
+                # Never let an invalid optional user session take down the bot:
+                # bot-token search and normal Bot API uploads can still run.
+                self.user_session_error = type(exc).__name__
+                LOG.exception(
+                    "TELEGRAM_USER_SESSION is not a valid Pyrogram session string; "
+                    "continuing without user-session channel creation/large-upload support"
+                )
         self.db = Database(settings.mongo_url)
         self.wh = WatchHentaiProvider(settings.watchhentai_api)
         self.hanime = HanimeProvider()
@@ -277,7 +288,16 @@ class HanimeNewWorker:
         @self.bot.on_message(filters.command("status"))
         async def status(_, message):
             if not self._admin(message): return await message.reply_text("Not authorized.")
-            await message.reply_text("HanimeNew Python worker is running. Providers: Hanime, WatchHentai, HentaiHaven, MAL enrichment. Upload queue: ready.")
+            user_state = (
+                "User session: connected/configured after startup."
+                if self.user and self.user.is_connected else
+                ("User session: INVALID Pyrogram session string (" + self.user_session_error + "). Bot search remains available; channel creation and large uploads are disabled until a valid Pyrogram session is configured."
+                 if self.user_session_error else
+                 "User session: not configured. Channel creation and large uploads are disabled.")
+            )
+            await message.reply_text(
+                "HanimeNew Python worker is running. Providers: Hanime, WatchHentai, HentaiHaven, MAL enrichment. Upload queue: ready.\\n" + user_state
+            )
 
         @self.bot.on_message(filters.command("search"))
         async def search(_, message):
