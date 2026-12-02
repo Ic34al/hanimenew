@@ -17,13 +17,16 @@ class Database:
         )
         self.db = self.client.get_default_database() or self.client["hanimenew"]
         # These names intentionally match the current TypeScript HanimeNew worker.
-        self.mappings = self.db["mappings"]
-        self.jobs = self.db["jobs"]
+        self.mappings = self.db["telegram_channel_mappings"]
+        self.jobs = self.db["telegram_upload_jobs"]
         self.logs = self.db["telegram_upload_logs"]
         self.settings = self.db["telegram_bot_settings"]
 
     async def connect(self) -> None:
         await self.client.admin.command("ping")
+        await self.mappings.create_index("slug", unique=True)
+        await self.jobs.create_index("slug", unique=True)
+        await self.logs.create_index([("slug", 1), ("at", -1)])
 
     async def get_mapping(self, slug: str) -> dict[str, Any] | None:
         return await self.mappings.find_one({"slug": slug})
