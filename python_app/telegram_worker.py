@@ -66,6 +66,15 @@ class HanimeNewWorker:
         except Exception:
             LOG.exception("MAL metadata lookup failed; retaining provider metadata")
         meta.setdefault("title", title)
+        raw_genres = meta.get("genres") or []
+        if isinstance(raw_genres, list):
+            meta["genres"] = [
+                str((item.get("name") or item.get("text") or "") if isinstance(item, dict) else item).strip()
+                for item in raw_genres
+                if str((item.get("name") or item.get("text") or "") if isinstance(item, dict) else item).strip()
+            ]
+        else:
+            meta["genres"] = []
         return meta
 
     async def _resolve(self, key: str) -> dict:
