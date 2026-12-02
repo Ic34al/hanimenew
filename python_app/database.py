@@ -34,11 +34,14 @@ class Database:
     async def get_mapping(self, slug: str) -> dict[str, Any] | None:
         return await self.mappings.find_one({"slug": slug})
 
-    async def save_mapping(self, slug: str, channel_id: str) -> None:
+    async def save_mapping(self, slug: str, channel_id: str, invite_link: str | None = None) -> None:
         now = datetime.now(timezone.utc)
+        fields = {"slug": slug, "channelId": str(channel_id), "updatedAt": now}
+        if invite_link:
+            fields["inviteLink"] = str(invite_link)
         await self.mappings.update_one(
             {"slug": slug},
-            {"$set": {"slug": slug, "channelId": str(channel_id), "updatedAt": now}},
+            {"$set": fields},
             upsert=True,
         )
 
