@@ -1,4 +1,4 @@
-import { TelegramClient } from "teleproto";
+import { Api, TelegramClient } from "teleproto";
 import { StringSession } from "teleproto/sessions";
 
 let clientPromise: Promise<TelegramClient> | undefined;
@@ -105,6 +105,52 @@ export async function sendLargeVideoWithUserSession(args: {
     });
   });
   // Keep one MTProto upload active at a time on small Heroku dynos.
+  uploadQueue = task.then(() => undefined, () => undefined);
+  return task;
+}
+
+
+/**
+ * Create a dedicated broadcast channel with the existing authenticated user
+ * session, invite the Bot API account, grant only the permissions required for
+ * episode posting, and return a private invite link.
+ */
+export async function createAnimeChannel(args: {
+  title: string;
+  about: string;
+  botUsername: string;
+}): Promise<{ channelId: string; inviteLink: string }> {
+  const task = uploadQueue.then(async () => {
+    const client = await getUserUploader();
+    const channel = await client.createChannel({
+      title: args.title.slice(0, 128),
+      about: args.about.slice(0, 255),
+    });
+    const channelId = String(await client.getPeerId(channel));
+    try {
+      const channelPeer = await client.getInputEntity(channel);
+      const botPeer = await client.getInputEntity(args.botUsername.replace(/^@/, ""));
+      await client.invoke(new Api.channels.InviteToChannel({
+        channel: channelPeer,
+        users: [botPeer as any],
+      }));
+      await client.editAdmin(channelPeer, botPeer, {
+        postMessages: true,
+        editMessages: true,
+        deleteMessages: true,
+        inviteUsers: true,
+        rank: "Uploader",
+      });
+      const exported = await client.exportChatInvite(channelPeer, {
+        title: "HanimeNew - " + args.title.slice(0, 100),
+      });
+      const inviteLink = "link" in exported && typeof exported.link === "string" ? exported.link : "";
+      if (!inviteLink) throw new Error("Teleproto did not return an exported invite link.");
+      return { channelId, inviteLink };
+    } catch (error) {
+      throw new Error("Channel " + channelId + " was created, but inviting/promoting the bot or creating its invite link failed: " + String(error));
+    }
+  });
   uploadQueue = task.then(() => undefined, () => undefined);
   return task;
 }
