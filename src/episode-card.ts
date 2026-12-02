@@ -73,11 +73,12 @@ export async function createEpisodeCard(
   const titleRaw = String(data.title || "H-Anime").trim().replace(/\b[a-z]/g, letter => letter.toUpperCase()).slice(0, 100);
   // Keep the title visually tied to the divider: centered in a fixed title band,
   // with a smaller two-line treatment only when the title genuinely needs it.
-  const rightTitleLines = wrapWords(titleRaw, 30, 2);
+  const rightTitleLines = wrapWords(titleRaw, 27, 2);
   const rightLongest = Math.max(1, ...rightTitleLines.map(line => line.length));
-  const rightTitleFont = Math.max(25, Math.min(48, Math.floor(690 / (rightLongest * 0.57))));
-  const rightTitleLineHeight = Math.round(rightTitleFont * 1.04);
-  const rightTitleStartY = rightTitleLines.length > 1 ? 105 : 145;
+  // Fit inside the fixed title band (x=552..1222), never into the divider or header.
+  const rightTitleFont = Math.max(25, Math.min(46, Math.floor(650 / (rightLongest * 0.59))));
+  const rightTitleLineHeight = Math.round(rightTitleFont * 1.02);
+  const rightTitleStartY = rightTitleLines.length > 1 ? 108 : 153;
   const rightTitleSvg = rightTitleLines.map((line, index) =>
     '<text x="552" y="' + (rightTitleStartY + index * rightTitleLineHeight) + '" font-size="' + rightTitleFont + '" font-weight="900" fill="#21103e">' + esc(line) + '</text>'
   ).join("");
@@ -125,8 +126,8 @@ export async function createEpisodeCard(
     <rect x="${posterWidth}" y="0" width="${layoutWidth - posterWidth}" height="9" fill="#7622bd"/>
     <rect x="0" y="0" width="${posterWidth}" height="${layoutHeight}" fill="#33214c" opacity=".08"/>
     <rect x="30" y="28" width="270" height="54" rx="27" fill="#08070b"/>
-    <text x="62" y="64" font-family="Arial,sans-serif" font-size="29" font-weight="900" fill="#fff">H-ANIME</text>
-    <text x="190" y="64" font-family="Arial,sans-serif" font-size="25" font-weight="900" fill="#f04b9b">STREAM</text>
+    <text x="58" y="64" font-family="Arial,sans-serif" font-size="27" font-weight="900" fill="#fff">H-ANIME</text>
+    <text x="211" y="64" font-family="Arial,sans-serif" font-size="22" font-weight="900" fill="#f04b9b">STREAM</text>
     <rect x="0" y="520" width="500" height="200" fill="url(#shade)"/>
     <rect x="42" y="652" width="416" height="50" rx="8" fill="#100d18" opacity=".72"/>
     <text x="250" y="686" text-anchor="middle" font-family="Arial,sans-serif" font-size="25" font-weight="900" fill="#fff">${season} <tspan fill="#ed55a0">•</tspan> <tspan fill="#ed55a0">${episode}</tspan></text>
