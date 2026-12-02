@@ -38,7 +38,11 @@ export class WatchHentai {
       title:String(x.title || x.name || ""),
       slug:String(x.slug || x.url || "").split("/").filter(Boolean).pop() || "",
       poster:String(x.poster || x.cover || ""),
-      episodeCount:String(x.episodeCount || x.episodes?.length || "")
+      episodeCount:String(
+        x.episodeCount ?? x.episode_count ?? x.totalEpisodes ?? x.total_episodes ??
+        x.episodesCount ?? x.episodes_count ?? x.episodeTotal ?? x.episode_total ??
+        (Array.isArray(x.episodes) ? x.episodes.length : "")
+      )
     })).filter((x:WatchHentaiSearchItem)=>x.title && x.slug && /^[a-zA-Z0-9-]+$/.test(x.slug));
   }
   public async search(query: string): Promise<WatchHentaiSearchItem[]> {
@@ -57,7 +61,9 @@ export class WatchHentai {
       const rows = this.normalizeSeriesRows(data);
       const matched = rows.filter(x => x.title.toLowerCase().includes(normalized) || normalized.includes(x.title.toLowerCase()));
       if (matched.length) return matched.slice(0, 10);
-      if (!searchError && rows.length) return rows.slice(0, 10);
+      // Never return the first page of the catalogue for an unmatched query.
+      // That made /whsearch show unrelated series as false matches.
+
     } catch (error) {
       if (searchError) throw new Error("WatchHentai search endpoint failed: " + String(searchError) + "; series fallback failed: " + String(error));
       throw error;
