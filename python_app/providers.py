@@ -41,16 +41,50 @@ class HanimeProvider:
         page=max(1,page); per_page=max(1,min(50,per_page)); total=len(hits)
         return {"results":hits[(page-1)*per_page:page*per_page],"total":total,"page":page,"pages":(total+per_page-1)//per_page}
     async def streams(self, slug: str) -> list[dict[str, Any]]:
-        import secrets, time
-        url="https://hanime.tv/rapi/v7/videos_manifests/"+quote(slug,safe="")
-        payload=await Http().json(url,headers={"x-signature":secrets.token_hex(16),"x-time":str(int(time.time())),"x-signature-version":"web2"})
-        servers=(payload.get("videos_manifest") or {}).get("servers") or []
-        out=[]
-        for server in servers:
-            for item in server.get("streams") or []:
-                if item.get("url") and item.get("kind")!="premium_alert":
-                    out.append({"url":item["url"],"label":str(item.get("label") or item.get("height") or "Hanime stream"),"height":item.get("height")})
-        return sorted(out,key=lambda x:int(x.get("height") or 0),reverse=True)
+        # Try the legacy public video API first; some hosted IPs receive 403
+        # from the newer rapi manifest endpoint even for valid public slugs.
+        browser = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
+            "Accept": "application/json, text/plain, */*",
+            "Origin": "https://hanime.tv",
+            "Referer": "https://hanime.tv/",
+        }
+        last_error = None
+        async with aiohttp.ClientSession(timeout=Http.timeout, headers=browser) as session:
+            # Warm up the site session for providers that require browser cookies.
+            try:
+                async with session.get("https://hanime.tv/videos/hentai/" + quote(slug, safe="")) as warm:
+                    await warm.read()
+            except Exception:
+                pass
+            endpoints = [
+                ("https://hanime.tv/api/v8/video?id=" + quote(slug, safe=""), {}),
+            ]
+            import secrets, time
+            endpoints.append((
+                "https://hanime.tv/rapi/v7/videos_manifests/" + quote(slug, safe=""),
+                {"x-signature": secrets.token_hex(16), "x-time": str(int(time.time())), "x-signature-version": "web2"},
+            ))
+            for url, extra in endpoints:
+                try:
+                    async with session.get(url, headers=extra) as response:
+                        if response.status >= 400:
+                            last_error = ProviderError(f"HTTP {response.status} from hanime.tv")
+                            continue
+                        payload = await response.json(content_type=None)
+                    manifest = payload.get("videos_manifest") or payload.get("data", {}).get("videos_manifest") or {}
+                    servers = manifest.get("servers") or []
+                    out = []
+                    for server in servers:
+                        for item in server.get("streams") or []:
+                            if item.get("url") and item.get("kind") not in ("premium_alert", "promotion"):
+                                out.append({"url": item["url"], "label": str(item.get("label") or item.get("height") or "Hanime stream"), "height": item.get("height")})
+                    if out:
+                        return sorted(out, key=lambda x: int(x.get("height") or 0), reverse=True)
+                    last_error = ProviderError("Hanime returned no downloadable streams for this video.")
+                except Exception as exc:
+                    last_error = exc
+        raise ProviderError(f"Hanime stream lookup failed: {last_error}")
 
 class WatchHentaiProvider:
     def __init__(self, base: str): self.base=base.rstrip("/")
