@@ -371,7 +371,7 @@ class HanimeNewWorker:
             except Exception as exc:
                 LOG.exception("Interactive /search failed")
                 await status.edit_text(f"Search failed: {html.escape(str(exc)[:500])}")
-        @self.bot.on_callback_query(filters.regex(r"^(series|upload)\|"))
+        @self.bot.on_callback_query(filters.regex(r"^(series|upload|bulk)\|"))
         async def search_selection(_, query):
             if not query.from_user or query.from_user.id not in self.settings.admins:
                 return await query.answer("Not authorized.", show_alert=True)
