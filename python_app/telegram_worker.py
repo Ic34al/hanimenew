@@ -520,9 +520,20 @@ class HanimeNewWorker:
 
     async def run(self):
         await self.db.connect()
+        # Pyrogram may defer decoding/validating the session string until start().
+        # A bad optional user session must never prevent the bot-token client from running.
         if self.user:
-            await self.user.start()
-            LOG.info("Pyrogram user session connected for large uploads/channel operations")
+            try:
+                await self.user.start()
+                LOG.info("Pyrogram user session connected for large uploads/channel operations")
+            except Exception as exc:
+                self.user_session_error = type(exc).__name__
+                LOG.exception(
+                    "Could not start optional Pyrogram user session; "
+                    "continuing with bot-token client only"
+                )
+                self.user = None
+                self.publisher.user = None
         await self.bot.start()
         LOG.info("HanimeNew Python worker started; anime RSS/torrent pipeline is not loaded.")
         await asyncio.Event().wait()
