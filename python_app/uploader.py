@@ -15,6 +15,11 @@ class TelegramPublisher:
             raise RuntimeError("A separately authorized Pyrogram user session is required for channel creation.")
         channel = await self.user.create_channel(title[:128], about[:255])
         try:
+            if not bot_username:
+                bot_info = await self.bot.get_me()
+                bot_username = bot_info.username or ""
+            if not bot_username:
+                raise RuntimeError("Bot username could not be resolved.")
             await self.user.add_chat_members(channel.id, bot_username)
             member = await self.user.get_chat_member(channel.id, bot_username)
             if member.status not in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER):
