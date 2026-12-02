@@ -1,2 +1,2 @@
 web: npm start
-worker: node --import=tsx src/worker-bootstrap.ts
+worker: python -m python_app
