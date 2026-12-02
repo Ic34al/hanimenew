@@ -134,6 +134,12 @@ class HanimeNewWorker:
                 resolved = await self._resolve(key)
                 meta = await self._metadata(resolved["title"], resolved["fallback"])
                 invite_link = (mapping or {}).get("inviteLink") or ""
+                if destination and not invite_link and self.user:
+                    try:
+                        invite_link = await self.user.export_chat_invite_link(destination)
+                        await self.db.save_mapping(key, destination, invite_link=invite_link)
+                    except Exception:
+                        LOG.warning("Could not refresh invite link for existing destination %s", destination)
                 if not destination:
                     if not self.user:
                         raise RuntimeError("No channel is mapped. Set TELEGRAM_USER_SESSION so the user session can create the destination channel.")
