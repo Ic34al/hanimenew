@@ -41,13 +41,16 @@ function wrapWords(value: string, maxChars: number, maxLines: number): string[] 
 }
 
 function fitMetadataText(value: string, maxWidth: number, baseFont = 18): { text: string; fontSize: number } {
-  const clean = value.trim();
+  const clean = value.trim().replace(/\\s+/g, " ");
   if (!clean) return { text: "—", fontSize: baseFont };
-  const estimatedWidth = (text: string, fontSize: number) => text.length * fontSize * 0.57;
+  // Reserve a little safety margin for font-rendering differences so values never
+  // touch a divider or escape the rounded metadata panel.
+  const safeWidth = Math.max(40, maxWidth - 10);
+  const estimatedWidth = (text: string, fontSize: number) => text.length * fontSize * 0.56;
   let fontSize = baseFont;
-  while (fontSize > 12 && estimatedWidth(clean, fontSize) > maxWidth) fontSize -= 1;
-  if (estimatedWidth(clean, fontSize) <= maxWidth) return { text: clean, fontSize };
-  const maxChars = Math.max(4, Math.floor(maxWidth / (fontSize * 0.57)) - 1);
+  while (fontSize > 11 && estimatedWidth(clean, fontSize) > safeWidth) fontSize -= 1;
+  if (estimatedWidth(clean, fontSize) <= safeWidth) return { text: clean, fontSize };
+  const maxChars = Math.max(4, Math.floor(safeWidth / (fontSize * 0.56)) - 1);
   return { text: clean.slice(0, maxChars).trimEnd() + "…", fontSize };
 }
 
@@ -84,12 +87,13 @@ export async function createEpisodeCard(
   const titleRaw = String(data.title || "H-Anime").trim().replace(/\b[a-z]/g, letter => letter.toUpperCase()).slice(0, 100);
   // Keep the title visually tied to the divider: centered in a fixed title band,
   // with a smaller two-line treatment only when the title genuinely needs it.
-  const rightTitleLines = wrapWords(titleRaw, 24, 2);
+  const rightTitleLines = wrapWords(titleRaw, 28, 2);
   const rightLongest = Math.max(1, ...rightTitleLines.map(line => line.length));
-  // Fit inside the fixed title band (x=552..1222), never into the divider or header.
-  const rightTitleFont = Math.max(25, Math.min(46, Math.floor(650 / (rightLongest * 0.59))));
+  // Keep the title in its own band below the navigation and close to (but clear of)
+  // the purple divider. Long titles shrink and wrap instead of colliding with either.
+  const rightTitleFont = Math.max(24, Math.min(40, Math.floor(650 / (rightLongest * 0.59))));
   const rightTitleLineHeight = Math.round(rightTitleFont * 1.02);
-  const rightTitleStartY = rightTitleLines.length > 1 ? 111 : 153;
+  const rightTitleStartY = rightTitleLines.length > 1 ? 123 : 164;
   const rightTitleSvg = rightTitleLines.map((line, index) =>
     '<text x="552" y="' + (rightTitleStartY + index * rightTitleLineHeight) + '" font-size="' + rightTitleFont + '" font-weight="900" fill="#21103e">' + esc(line) + '</text>'
   ).join("");
