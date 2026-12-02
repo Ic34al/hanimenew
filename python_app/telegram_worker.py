@@ -242,6 +242,38 @@ class HanimeNewWorker:
             except Exception as exc:
                 await self._reply_error(message, "HentaiHaven series", exc)
 
+        @self.bot.on_message(filters.command("whchannel"))
+        async def whchannel(_, message):
+            if not self._admin(message): return await message.reply_text("Not authorized.")
+            slug = " ".join(message.command[1:]).strip()
+            if not re.fullmatch(r"[A-Za-z0-9-]+", slug): return await message.reply_text("Usage: /whchannel <series-slug>")
+            if not self.user: return await message.reply_text("Set TELEGRAM_USER_SESSION to enable dedicated-channel creation.")
+            try:
+                series = await self.wh.series(slug)
+                created = await self.publisher.create_dedicated_channel(series["title"], series.get("synopsis", ""), os.getenv("BOT_USERNAME", ""))
+                for episode in series["episodes"]:
+                    await self.db.save_mapping("watchhentai:" + episode["slug"], created["channel_id"])
+                await message.reply_text("Dedicated channel created. Mapped episodes: " + str(len(series["episodes"])) +
+                                         "\nChannel: " + created["channel_id"] + "\nInvite: " + created["invite_link"])
+            except Exception as exc:
+                await self._reply_error(message, "WatchHentai channel creation", exc)
+
+        @self.bot.on_message(filters.command("hhchannel"))
+        async def hhchannel(_, message):
+            if not self._admin(message): return await message.reply_text("Not authorized.")
+            slug = " ".join(message.command[1:]).strip()
+            if not slug: return await message.reply_text("Usage: /hhchannel <series-slug>")
+            if not self.user: return await message.reply_text("Set TELEGRAM_USER_SESSION to enable dedicated-channel creation.")
+            try:
+                series = await self.hh.series(slug)
+                created = await self.publisher.create_dedicated_channel(series["title"], series.get("synopsis", ""), os.getenv("BOT_USERNAME", ""))
+                for episode in series["episodes"]:
+                    await self.db.save_mapping("hh:" + episode["slug"], created["channel_id"])
+                await message.reply_text("Dedicated channel created. Mapped episodes: " + str(len(series["episodes"])) +
+                                         "\nChannel: " + created["channel_id"] + "\nInvite: " + created["invite_link"])
+            except Exception as exc:
+                await self._reply_error(message, "HentaiHaven channel creation", exc)
+
         @self.bot.on_message(filters.command("whseries"))
         async def whseries(_, message):
             if not self._admin(message): return await message.reply_text("Not authorized.")
