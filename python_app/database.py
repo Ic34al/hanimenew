@@ -1,40 +1,86 @@
 from __future__ import annotations
-from motor.motor_asyncio import AsyncIOMotorClient
-from pymongo import ReturnDocument
+
 from datetime import datetime, timezone
 from typing import Any
 
+from motor.motor_asyncio import AsyncIOMotorClient
+from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
+
+
 class Database:
+    """Uses HanimeNew's existing Mongo collections and document keys."""
+
     def __init__(self, uri: str):
-        self.client = AsyncIOMotorClient(uri, serverSelectionTimeoutMS=15000, connectTimeoutMS=10000, maxPoolSize=5)
+        self.client = AsyncIOMotorClient(
+            uri, serverSelectionTimeoutMS=15000, connectTimeoutMS=10000, maxPoolSize=5
+        )
         self.db = self.client.get_default_database() or self.client["hanimenew"]
-        self.mappings = self.db["telegram_channel_mappings"]
-        self.jobs = self.db["telegram_upload_jobs"]
+        # These names intentionally match the current TypeScript HanimeNew worker.
+        self.mappings = self.db["mappings"]
+        self.jobs = self.db["jobs"]
         self.logs = self.db["telegram_upload_logs"]
         self.settings = self.db["telegram_bot_settings"]
 
     async def connect(self) -> None:
         await self.client.admin.command("ping")
 
-    async def claim_job(self, key: str, requested_by: int, force: bool = False) -> dict[str, Any] | None:
+    async def get_mapping(self, slug: str) -> dict[str, Any] | None:
+        return await self.mappings.find_one({"slug": slug})
+
+    async def save_mapping(self, slug: str, channel_id: str) -> None:
         now = datetime.now(timezone.utc)
-        query: dict[str, Any] = {"_id": key}
-        if force:
-            query["status"] = {"$ne": "processing"}
-        else:
-            query["status"] = {"$nin": ["completed", "processing"]}
-        return await self.jobs.find_one_and_update(
-            query,
+        await self.mappings.update_one(
+            {"slug": slug},
+            {"$set": {"slug": slug, "channelId": str(channel_id), "updatedAt": now}},
+            upsert=True,
+        )
+
+    async def claim_job(self, key: str, requested_by: int, force: bool = False) -> dict[str, Any]:
+        now = datetime.now(timezone.utc)
+        prior = await self.jobs.find_one({"slug": key})
+        if prior is None:
+            try:
+                await self.jobs.insert_one({
+                    "slug": key, "status": "processing", "requestedBy": requested_by,
+                    "createdAt": now, "updatedAt": now, "attempts": 1,
+                })
+                return await self.jobs.find_one({"slug": key}) or {"slug": key, "status": "processing"}
+            except DuplicateKeyError:
+                prior = await self.jobs.find_one({"slug": key})
+        if prior is None:
+            raise RuntimeError("Could not claim the episode job.")
+        status = prior.get("status")
+        allowed = (status == "failed") or (force and status == "completed")
+        if status == "processing":
+            raise RuntimeError("This episode is already being processed.")
+        if status == "completed" and not force:
+            raise RuntimeError("Already uploaded; duplicate prevented. Use /resend to intentionally post again.")
+        if not allowed:
+            raise RuntimeError("This episode job cannot be claimed from its current state.")
+        result = await self.jobs.find_one_and_update(
+            {"_id": prior["_id"], "status": status},
             {"$set": {"status": "processing", "requestedBy": requested_by, "updatedAt": now},
-             "$setOnInsert": {"createdAt": now, "attempts": 0},
              "$inc": {"attempts": 1}},
-            upsert=not force,
             return_document=ReturnDocument.AFTER,
+        )
+        if result is None:
+            raise RuntimeError("This episode is already being processed.")
+        return result
+
+    async def finish_job(self, key: str, status: str, **fields: Any) -> None:
+        if status not in {"completed", "failed"}:
+            raise ValueError("Invalid terminal job status")
+        await self.jobs.update_one(
+            {"slug": key, "status": "processing"},
+            {"$set": {"status": status, "updatedAt": datetime.now(timezone.utc), **fields}},
         )
 
     async def log(self, key: str, event: str, details: dict[str, Any] | None = None) -> None:
-        await self.logs.insert_one({"slug": key, "event": event, "details": details or {},
-                                    "at": datetime.now(timezone.utc)})
+        await self.logs.insert_one({
+            "slug": key, "event": event, "details": details or {},
+            "at": datetime.now(timezone.utc),
+        })
 
     async def close(self) -> None:
         self.client.close()
