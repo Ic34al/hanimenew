@@ -1,87 +1,287 @@
 from __future__ import annotations
-import asyncio, logging, os, re, time
+
+import asyncio
+import html
+import logging
+import os
+import re
+import tempfile
+from pathlib import Path
+from urllib.parse import urlparse
+
 from pyrogram import Client, filters
-from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
+from pyrogram.enums import ParseMode
+from pyrogram.errors import FloodWait
 from .config import Settings
 from .database import Database
 from .providers import WatchHentaiProvider, HanimeProvider, MyAnimeListProvider, ProviderError
+from .media import download_video, FFmpeg
+from .cards import make_episode_card, make_video_thumb
+from .uploader import TelegramPublisher
 
-LOG=logging.getLogger("hanimenew")
+LOG = logging.getLogger("hanimenew")
+KEY_RE = re.compile(r"^(watchhentai|hanime):([A-Za-z0-9._-]+)$")
+
+
 class HanimeNewWorker:
     def __init__(self, settings: Settings):
-        self.settings=settings
-        self.bot=Client("hanimenew_bot",api_id=settings.api_id,api_hash=settings.api_hash,bot_token=settings.bot_token,workers=8)
-        self.db=Database(settings.mongo_url)
-        self.wh=WatchHentaiProvider(settings.watchhentai_api)
-        self.hanime=HanimeProvider()
+        self.settings = settings
+        self.bot = Client(
+            "hanimenew_bot", api_id=settings.api_id, api_hash=settings.api_hash,
+            bot_token=settings.bot_token, workers=4, sleep_threshold=30,
+        )
+        self.user = None
+        if settings.user_session:
+            self.user = Client(
+                "hanimenew_user", api_id=settings.api_id, api_hash=settings.api_hash,
+                session_string=settings.user_session, workers=2, sleep_threshold=30,
+            )
+        self.db = Database(settings.mongo_url)
+        self.wh = WatchHentaiProvider(settings.watchhentai_api)
+        self.hanime = HanimeProvider()
+        self.mal = MyAnimeListProvider(settings.mal_client_id)
+        self.ffmpeg = FFmpeg(threads=int(os.getenv("FFMPEG_THREADS", "2")))
+        self.publisher = TelegramPublisher(self.bot, self.user)
+        self._active = asyncio.Semaphore(1)
         self._register()
 
     def _admin(self, message) -> bool:
         return bool(message.from_user and message.from_user.id in self.settings.admins)
 
+    async def _reply_error(self, message, label: str, exc: Exception):
+        LOG.exception("%s failed", label)
+        detail = str(exc).replace(self.settings.mongo_url, "[database]").replace(self.settings.bot_token, "[token]")
+        await message.reply_text(f"{label} failed safely: {html.escape(detail[:700])}")
+
+    async def _metadata(self, title: str, fallback: dict | None = None) -> dict:
+        meta = dict(fallback or {})
+        try:
+            found = await self.mal.find(title)
+            if found:
+                # MAL is enrichment only. Never replace an H-anime title with a
+                # weakly matched unrelated catalogue entry.
+                meta.update({k: v for k, v in found.items() if v not in (None, "", [])})
+        except Exception:
+            LOG.exception("MAL metadata lookup failed; retaining provider metadata")
+        meta.setdefault("title", title)
+        return meta
+
+    async def _resolve(self, key: str) -> dict:
+        match = KEY_RE.fullmatch(key)
+        if not match:
+            raise ValueError("Use watchhentai:<episode-slug> or hanime:<video-slug>.")
+        provider, slug = match.groups()
+        if provider == "watchhentai":
+            data = await self.wh.watch(slug)
+            sources = data.get("sources") or []
+            normalized = [{"url": x.get("url") or x.get("src"), "label": x.get("label") or "WatchHentai", "headers": {"Referer": "https://watchhentai.net/"}} for x in sources]
+            fallback = {"title": data.get("seriesTitle") or data.get("title") or slug,
+                        "synopsis": data.get("synopsis") or "", "poster": data.get("seriesPoster") or data.get("thumbnail") or "",
+                        "genres": data.get("genres") or []}
+        else:
+            results = await self.hanime.search(slug, per_page=50)
+            item = next((x for x in results["results"] if x.get("slug") == slug), None)
+            if not item:
+                raise ProviderError("Hanime slug was not found in the provider search index.")
+            normalized = [{"url": x["url"], "label": x.get("label") or "Hanime", "headers": {"Referer": "https://hanime.tv/"}} for x in await self.hanime.streams(slug)]
+            fallback = {"title": item.get("title") or slug, "synopsis": item.get("description") or "",
+                        "poster": item.get("poster") or item.get("cover") or "", "genres": item.get("tags") or []}
+        normalized = [x for x in normalized if isinstance(x.get("url"), str) and urlparse(x["url"]).scheme in ("https", "http")]
+        if not normalized:
+            raise ProviderError("Provider returned no usable video streams.")
+        return {"title": str(fallback["title"]), "fallback": fallback, "sources": normalized}
+
+    async def upload_episode(self, key: str, requested_by: int, force: bool = False):
+        async with self._active:
+            mapping = await self.db.get_mapping(key)
+            destination = str((mapping or {}).get("channelId") or self.settings.main_channel)
+            if not destination:
+                raise RuntimeError("No channel mapped for this episode and MAIN_CHANNEL is not configured.")
+            await self.db.claim_job(key, requested_by, force=force)
+            workdir = Path(tempfile.mkdtemp(prefix="hanimenew-"))
+            try:
+                await self.db.log(key, "source_lookup_started")
+                resolved = await self._resolve(key)
+                meta = await self._metadata(resolved["title"], resolved["fallback"])
+                source_error = None
+                final_video = None
+                for source in resolved["sources"]:
+                    try:
+                        raw = await download_video(source["url"], str(workdir / "download"), headers=source.get("headers"))
+                        final_video = await self.ffmpeg.remux_or_encode(raw, workdir, quality=os.getenv("HANIME_QUALITY", "720"))
+                        source_error = None
+                        break
+                    except Exception as exc:
+                        source_error = exc
+                        LOG.warning("Source %s failed; trying next provider stream: %s", source.get("label"), exc)
+                if final_video is None:
+                    raise RuntimeError(f"All provider streams failed: {source_error}")
+                poster = meta.get("poster") or meta.get("thumbnail") or resolved["fallback"].get("poster")
+                episode = key.split(":", 1)[1]
+                card = await make_episode_card(
+                    str(meta.get("title") or resolved["title"]), episode, poster,
+                    workdir / "episode-card.jpg", synopsis=str(meta.get("synopsis") or ""),
+                    genres=meta.get("genres") if isinstance(meta.get("genres"), list) else [],
+                    rating=str(meta.get("rating")) if meta.get("rating") else None,
+                )
+                thumb = await make_video_thumb(final_video, workdir / "telegram-thumbnail.jpg", self.ffmpeg.binary or "ffmpeg")
+                caption = (
+                    f"<b>{html.escape(str(meta.get('title') or resolved['title']))}</b>\n"
+                    f"<blockquote><b>Episode:</b> {html.escape(episode)}\n"
+                    f"<b>Quality:</b> {html.escape(os.getenv('HANIME_QUALITY', '720'))}p</blockquote>"
+                    f"\n<b>Genres:</b> {html.escape(', '.join(meta.get('genres') or [])[:300])}"
+                )
+                await self.publisher.send_card(destination, card, caption)
+                sticker = os.getenv("PRIORITY_STICKER_ID") or os.getenv("STICKER_ID")
+                if sticker:
+                    try:
+                        await self.bot.send_sticker(destination, sticker)
+                    except Exception:
+                        LOG.exception("Optional priority sticker send failed")
+                await self.publisher.send_video(destination, final_video, caption, thumb=thumb)
+                await self.db.finish_job(key, "completed", channelId=destination, fileName=final_video.name)
+                await self.db.log(key, "upload_completed", {"channelId": destination, "bytes": final_video.stat().st_size})
+                return destination
+            except Exception as exc:
+                await self.db.finish_job(key, "failed", error=str(exc)[:1000])
+                await self.db.log(key, "upload_failed", {"error": str(exc)[:500]})
+                raise
+            finally:
+                import shutil
+                shutil.rmtree(workdir, ignore_errors=True)
+
     def _register(self):
-        @self.bot.on_message(filters.command("start"))
+        @self.bot.on_message(filters.command(["start", "help"]))
         async def start(_, message):
-            await message.reply_text("HanimeNew Python worker is online. Existing TypeScript worker remains available until migration verification is complete.")
+            await message.reply_text(
+                "HanimeNew Python/Pyrogram worker.\n"
+                "/search <H-anime title> — search Hanime and WatchHentai\n"
+                "/whsearch <series title> — WatchHentai search\n"
+                "/whseries <slug> — list episodes\n"
+                "/upload <provider:slug> — upload episode\n"
+                "/resend <provider:slug> — intentional repost\n"
+                "/map <provider:slug> <channel-id> — map destination\n"
+                "/status — worker status"
+            )
 
         @self.bot.on_message(filters.command("status"))
         async def status(_, message):
-            await message.reply_text("Python migration worker: online\nDatabase: connected\nUpload pipeline: migration in progress.")
+            if not self._admin(message): return await message.reply_text("Not authorized.")
+            await message.reply_text("HanimeNew Python worker is running. Providers: Hanime, WatchHentai, MAL enrichment. Upload queue: ready.")
+
+        @self.bot.on_message(filters.command("search"))
+        async def search(_, message):
+            if not self._admin(message): return await message.reply_text("Not authorized.")
+            query = " ".join(message.command[1:]).strip()
+            if not query: return await message.reply_text("Usage: /search <H-anime title>")
+            try:
+                hanime, watch = await asyncio.gather(
+                    self.hanime.search(query, per_page=8),
+                    self.wh.search(query),
+                    return_exceptions=True,
+                )
+                lines = []
+                if not isinstance(hanime, Exception):
+                    lines += [f"🎬 Hanime: {x['title']}\n/upload hanime:{x['slug']}" for x in hanime["results"][:5]]
+                if not isinstance(watch, Exception):
+                    lines += [f"▶ WatchHentai: {x['title']} ({x.get('episodeCount') or '?'} eps)\n/whseries {x['slug']}" for x in watch[:5]]
+                if not lines:
+                    errors = [str(x) for x in (hanime, watch) if isinstance(x, Exception)]
+                    return await message.reply_text("No matching results found. " + ("Provider details: " + "; ".join(errors)[:500] if errors else ""))
+                await message.reply_text("Search results (H-anime only):\n\n" + "\n\n".join(lines), disable_web_page_preview=True)
+            except Exception as exc:
+                await self._reply_error(message, "H-anime search", exc)
 
         @self.bot.on_message(filters.command("whsearch"))
         async def whsearch(_, message):
             if not self._admin(message): return await message.reply_text("Not authorized.")
-            query=" ".join(message.command[1:]).strip()
-            if not query:return await message.reply_text("Usage: /whsearch <series title or slug>")
+            query = " ".join(message.command[1:]).strip()
+            if not query: return await message.reply_text("Usage: /whsearch <series title>")
             try:
-                results=await self.wh.search(query)
-                if not results:return await message.reply_text("No exact or relevant WatchHentai series match found. No unrelated catalogue results were substituted.")
-                lines=[]
-                for i,item in enumerate(results[:10],1):
-                    count=item.get("episodeCount")
-                    lines.append(f"{i}. {item['title']}\nSlug: {item['slug']}\nEpisodes: {count if count not in (None,'') else 'Unknown'}")
-                await message.reply_text("\n\n".join(lines))
+                rows = await self.wh.search(query)
+                if not rows: return await message.reply_text("No WatchHentai matches.")
+                await message.reply_text("\n\n".join(f"{i}. {x['title']}\nSlug: {x['slug']}\n/whseries {x['slug']}" for i, x in enumerate(rows[:10], 1)))
             except Exception as exc:
-                LOG.exception("WatchHentai search failed")
-                await message.reply_text("Search provider unavailable: "+str(exc)[:300])
+                await self._reply_error(message, "WatchHentai search", exc)
 
         @self.bot.on_message(filters.command("whseries"))
         async def whseries(_, message):
-            if not self._admin(message):return await message.reply_text("Not authorized.")
-            slug=" ".join(message.command[1:]).strip()
+            if not self._admin(message): return await message.reply_text("Not authorized.")
+            slug = " ".join(message.command[1:]).strip()
             try:
-                if not re.fullmatch(r"[A-Za-z0-9-]+",slug):raise ValueError("Usage: /whseries <slug>")
-                series=await self.wh.series(slug)
-                episodes=series["episodes"][:40]
-                text=f"<b>{series['title']}</b>\nSlug: <code>{slug}</code>\nEpisodes: {len(series['episodes'])}\n\n"
-                text+="\n".join(f"{ep['number']}. {ep['title']} — <code>{ep['slug']}</code>" for ep in episodes)
-                await message.reply_text(text,parse_mode="html")
+                series = await self.wh.series(slug)
+                rows = series["episodes"][:35]
+                await message.reply_text(
+                    f"<b>{html.escape(series['title'])}</b>\nEpisodes: {len(series['episodes'])}\n\n" +
+                    "\n".join(f"{x['number']}. {html.escape(x['title'])}\n/upload watchhentai:{x['slug']}" for x in rows),
+                    parse_mode=ParseMode.HTML, disable_web_page_preview=True,
+                )
             except Exception as exc:
-                await message.reply_text("Series lookup failed: "+str(exc)[:300])
+                await self._reply_error(message, "WatchHentai series", exc)
 
-        @self.bot.on_message(filters.command("whchannel"))
-        async def whchannel(_, message):
-            if not self._admin(message):return await message.reply_text("Not authorized.")
-            slug=" ".join(message.command[1:]).strip()
-            if not re.fullmatch(r"[A-Za-z0-9-]+",slug):return await message.reply_text("Usage: /whchannel <series-slug>")
-            await message.reply_text("Dedicated-channel creation is intentionally disabled in this first migration stage until Pyrogram session, admin rights and mapping compatibility are validated. No channel or upload has been started.")
+        @self.bot.on_message(filters.command(["upload", "test"]))
+        async def upload(_, message):
+            if not self._admin(message): return await message.reply_text("Not authorized.")
+            key = " ".join(message.command[1:]).strip()
+            if not KEY_RE.fullmatch(key): return await message.reply_text("Usage: /upload watchhentai:<episode-slug> or /upload hanime:<video-slug>")
+            status_msg = await message.reply_text("Resolving H-anime source, checking MAL metadata, downloading and preparing the episode…")
+            try:
+                destination = await self.upload_episode(key, message.from_user.id)
+                await status_msg.edit_text(f"Upload completed. Destination: <code>{html.escape(destination)}</code>", parse_mode=ParseMode.HTML)
+            except Exception as exc:
+                await self._reply_error(status_msg, "Episode upload", exc)
+
+        @self.bot.on_message(filters.command("resend"))
+        async def resend(_, message):
+            if not self._admin(message): return await message.reply_text("Not authorized.")
+            key = " ".join(message.command[1:]).strip()
+            if not KEY_RE.fullmatch(key): return await message.reply_text("Usage: /resend watchhentai:<episode-slug> or /resend hanime:<video-slug>")
+            try:
+                destination = await self.upload_episode(key, message.from_user.id, force=True)
+                await message.reply_text(f"Intentional resend completed to {destination}.")
+            except Exception as exc:
+                await self._reply_error(message, "Resend", exc)
+
+        @self.bot.on_message(filters.command("map"))
+        async def map_channel(_, message):
+            if not self._admin(message): return await message.reply_text("Not authorized.")
+            args = message.command[1:]
+            if len(args) != 2 or not KEY_RE.fullmatch(args[0]): return await message.reply_text("Usage: /map <watchhentai:slug|hanime:slug> <channel-id>")
+            try:
+                await self.db.save_mapping(args[0], args[1])
+                await message.reply_text("Episode destination mapping saved.")
+            except Exception as exc:
+                await self._reply_error(message, "Channel mapping", exc)
 
     async def run(self):
         await self.db.connect()
+        if self.user:
+            await self.user.start()
+            LOG.info("Pyrogram user session connected for large uploads/channel operations")
         await self.bot.start()
-        LOG.info("HanimeNew Python bot started; current TypeScript worker has not been modified.")
+        LOG.info("HanimeNew Python worker started; anime RSS/torrent pipeline is not loaded.")
         await asyncio.Event().wait()
 
     async def stop(self):
-        try: await self.bot.stop()
-        finally: await self.db.close()
+        try:
+            if self.bot.is_connected: await self.bot.stop()
+        finally:
+            try:
+                if self.user and self.user.is_connected: await self.user.stop()
+            finally:
+                await self.db.close()
+
 
 async def main():
-    logging.basicConfig(level=os.getenv("LOG_LEVEL","INFO"))
-    settings=Settings();settings.validate_worker()
-    worker=HanimeNewWorker(settings)
-    try: await worker.run()
-    finally: await worker.stop()
+    logging.basicConfig(level=os.getenv("LOG_LEVEL", "INFO"))
+    settings = Settings()
+    settings.validate_worker()
+    worker = HanimeNewWorker(settings)
+    try:
+        await worker.run()
+    finally:
+        await worker.stop()
 
-if __name__=="__main__":
+
+if __name__ == "__main__":
     asyncio.run(main())
