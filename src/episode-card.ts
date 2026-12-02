@@ -75,12 +75,21 @@ export async function createEpisodeCard(
   if (data.poster && /^https:\/\//i.test(data.poster)) {
     try {
       const response = await fetch(data.poster, { signal: AbortSignal.timeout(12000) });
-      if (response.ok) {
-        const bytes = Buffer.from(await response.arrayBuffer());
-        if (bytes.length > 0 && bytes.length < 15 * 1024 * 1024) poster = bytes;
+      if (!response.ok) throw new Error("Poster request returned HTTP " + response.status);
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (bytes.length === 0 || bytes.length >= 15 * 1024 * 1024) {
+        throw new Error("Poster image is empty or exceeds the 15 MiB safety limit");
       }
+      // Validate the bytes before adding the poster layer. A broken/HTML poster
+      // response must never prevent the rest of the episode card from rendering.
+      const imageInfo = await sharp(bytes, { limitInputPixels: 40_000_000 }).metadata();
+      if (!imageInfo.width || !imageInfo.height || !imageInfo.format) {
+        throw new Error("Poster response is not a supported image");
+      }
+      poster = bytes;
     } catch (error) {
-      console.warn("[card] poster fetch failed:", String(error));
+      poster = undefined;
+      console.warn("[card] poster unavailable; using built-in poster fallback:", String(error));
     }
   }
 
@@ -195,7 +204,19 @@ export async function createEpisodeCard(
   layers.push({ input: Buffer.from(svg), left: 0, top: 0 });
   // Keep the card's full 1920x1080 resolution for the channel post.
   await base.composite(layers).jpeg({ quality: 96, chromaSubsampling: "4:4:4", mozjpeg: true }).toFile(fullPath);
-  // Telegram's video-thumbnail slot is deliberately small; the episode card
-  // above remains the high-resolution visual shown in the post.
-  await sharp(fullPath).resize(320, 180, { fit: "cover" }).jpeg({ quality: 88, mozjpeg: true }).toFile(thumbPath);
+  // Telegram requires a JPEG thumbnail no larger than 320x320 and 200 KB.
+  // Keep the high-resolution episode card untouched; compress only this separate
+  // upload thumbnail and verify its size before the caller hands it to Telegram.
+  let thumbBytes = Buffer.alloc(0);
+  for (const quality of [82, 72, 62, 52, 42]) {
+    thumbBytes = await sharp(fullPath)
+      .resize(320, 180, { fit: "cover", withoutEnlargement: true })
+      .jpeg({ quality, mozjpeg: true, chromaSubsampling: "4:2:0" })
+      .toBuffer();
+    if (thumbBytes.length < 190 * 1024) break;
+  }
+  if (thumbBytes.length === 0 || thumbBytes.length >= 200 * 1024) {
+    throw new Error("Could not create a Telegram-compatible thumbnail below 200 KB");
+  }
+  await sharp(thumbBytes).jpeg().toFile(thumbPath);
 }
