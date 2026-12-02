@@ -25,7 +25,7 @@ class Settings:
     # remain accepted for a gradual migration.
     bot_token: str = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     mongo_url: str = os.getenv("MONGODB_URL", "").strip()
-    admins_raw: str = os.getenv("TELEGRAM_ADMIN_IDS", "")
+    admins_raw: str = os.getenv("TELEGRAM_ADMIN_IDS", os.getenv("ADMINS", os.getenv("ADMIN_IDS", "")))
     api_id: int = _int(("TELEGRAM_USER_API_ID", "API_ID"))
     api_hash: str = os.getenv("TELEGRAM_USER_API_HASH", os.getenv("API_HASH", "")).strip()
     user_session: str = os.getenv("TELEGRAM_USER_SESSION", "").strip()
