@@ -877,8 +877,8 @@ bot!.command("whchannel",async ctx=>{
   try {
     const series=await watchHentai.series(slug);
     const result=await ensureWatchHentaiChannel(slug,series.title,series.synopsis);
-    const invite=result.inviteLink ? "\\nInvite: "+result.inviteLink : "";
-    return ctx.reply((result.reused ? "Existing channel reused." : "Dedicated channel created.")+"\\nChannel ID: "+result.channelId+"\\nEpisode mappings saved: "+series.episodes.length+invite+"\\nUse /test watchhentai:<episode-slug> to upload an episode.",{link_preview_options:{is_disabled:true}});
+    const invite=result.inviteLink ? "\nInvite: "+result.inviteLink : "";
+    return ctx.reply((result.reused ? "Existing channel reused." : "Dedicated channel created.")+"\nChannel ID: "+result.channelId+"\nEpisode mappings saved: "+series.episodes.length+invite+"\nUse /test watchhentai:<episode-slug> to upload an episode.",{link_preview_options:{is_disabled:true}});
   } catch(error) {
     console.error("[worker] dedicated channel setup failed:",String(error));
     return ctx.reply("Dedicated channel setup failed; no episode upload was started. Check the Teleproto user-session configuration and channel permissions. Error: "+String(error).slice(0,450));
@@ -906,7 +906,7 @@ bot!.command("whseries",async ctx=>{
     if(chunk) await ctx.reply(chunk);
   } catch(error) { return ctx.reply("WatchHentai series lookup failed: "+String(error).slice(0,500)); }
 });
-bot!.command("start",ctx=>ctx.reply("Uploader ready. Providers: WatchHentai, Hanime and HentaiHaven. Commands: /whsearch, /map, /test, /setlogchannel, /status."));
+bot!.command("start",ctx=>ctx.reply("Uploader ready. Providers: WatchHentai, Hanime and HentaiHaven. Commands: /whsearch, /whseries, /whchannel, /map, /test, /setlogchannel, /status."));
 bot!.command("map",async ctx=>{
   if(!isAdmin(ctx)) return ctx.reply("Not authorized.");
   const parts=ctx.match.trim().split(/\s+/);
