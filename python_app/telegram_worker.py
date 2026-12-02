@@ -363,7 +363,7 @@ class HanimeNewWorker:
                     )
                 await status.edit_text(
                     f"📚 <b>Search results:</b> {html.escape(query)}\\n"
-                    "Choose a result below. WatchHentai and HentaiHaven open episode lists; Hanime selections start the selected video upload.",
+                    "Choose a result below. WatchHentai and HentaiHaven open episode lists with an Upload ALL button; Hanime selections start the selected video upload.",
                     parse_mode=ParseMode.HTML,
                     reply_markup=InlineKeyboardMarkup(buttons),
                     disable_web_page_preview=True,
@@ -379,6 +379,47 @@ class HanimeNewWorker:
                 parts = (query.data or "").split("|", 3)
                 action, provider, slug = parts[:3]
                 series_hint = parts[3] if len(parts) > 3 else None
+                if action == "bulk":
+                    series = await (self.wh.series(slug) if provider == "wh" else self.hh.series(slug))
+                    episodes = series.get("episodes") or []
+                    if not episodes:
+                        return await query.answer("This series has no episodes.", show_alert=True)
+                    await query.answer("Starting full-series upload queue…")
+                    progress = await query.message.reply_text(
+                        f"📥 Starting all {len(episodes)} episodes of <b>{html.escape(series.get('title') or slug)}</b>. "
+                        "Episodes will upload sequentially to the same channel.",
+                        parse_mode=ParseMode.HTML,
+                    )
+                    prefix = "watchhentai" if provider == "wh" else "hh"
+                    completed = []
+                    failed = []
+                    for index, episode in enumerate(episodes, 1):
+                        ep_slug = episode.get("slug") or episode.get("id")
+                        if not ep_slug:
+                            failed.append(f"EP {episode.get('number') or index}: missing episode ID")
+                            continue
+                        key = f"{prefix}:{ep_slug}"
+                        try:
+                            await progress.edit_text(
+                                f"📥 <b>{html.escape(series.get('title') or slug)}</b>\n"
+                                f"Uploading episode {index}/{len(episodes)}: {html.escape(str(episode.get('title') or ep_slug))}\n"
+                                f"Completed: {len(completed)} · Failed: {len(failed)}",
+                                parse_mode=ParseMode.HTML,
+                            )
+                            await self.upload_episode(key, query.from_user.id, auto_create=True, series_hint=slug)
+                            completed.append(key)
+                        except Exception as episode_error:
+                            LOG.exception("Bulk episode upload failed: %s", key)
+                            failed.append(f"{key}: {str(episode_error)[:160]}")
+                    summary = (
+                        f"✅ <b>Bulk upload finished</b>\n"
+                        f"Series: {html.escape(series.get('title') or slug)}\n"
+                        f"Uploaded: {len(completed)}/{len(episodes)}\n"
+                        f"Failed: {len(failed)}"
+                    )
+                    if failed:
+                        summary += "\n\n<b>Failures:</b>\n" + html.escape("\n".join(failed[:10]))
+                    return await progress.edit_text(summary, parse_mode=ParseMode.HTML)
                 if action == "series":
                     if provider == "wh":
                         series = await self.wh.series(slug)
@@ -388,7 +429,14 @@ class HanimeNewWorker:
                         prefix = "hh"
                     rows = series.get("episodes") or []
                     keyboard = []
-                    for ep in rows[:40]:
+                    episodes = rows[:95]
+                    bulk_callback = f"bulk|{prefix}|{slug}"
+                    if episodes and len(bulk_callback.encode("utf-8")) <= 64:
+                        keyboard.append([InlineKeyboardButton(
+                            f"⬇️ Upload ALL {len(rows)} episodes",
+                            callback_data=bulk_callback,
+                        )])
+                    for ep in episodes:
                         ep_slug = ep.get("slug") or ep.get("id")
                         if ep_slug:
                             label = f"EP {ep.get('number') or '?'} · {ep.get('title') or 'Episode'}"
@@ -398,7 +446,8 @@ class HanimeNewWorker:
                     if not keyboard:
                         return await query.answer("No selectable episodes found.", show_alert=True)
                     await query.message.edit_text(
-                        f"<b>{html.escape(series.get('title') or slug)}</b>\nSelect an episode:",
+                        f"<b>{html.escape(series.get('title') or slug)}</b>\n"
+                        f"<b>{len(rows)} episodes found.</b> Choose one episode or upload the full series:",
                         parse_mode=ParseMode.HTML,
                         reply_markup=InlineKeyboardMarkup(keyboard),
                     )
