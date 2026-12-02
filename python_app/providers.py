@@ -100,50 +100,66 @@ class HanimeProvider:
         return sorted(found.values(), key=lambda x:int(x.get("height") or 0), reverse=True)
 
     async def streams(self, slug: str) -> list[dict[str, Any]]:
-        import hashlib, time
+        """Resolve streams through Hanime's public v7 manifest endpoint.
+
+        The old Python port used a fabricated/obsolete auth handshake at
+        auth.hanime.tv. The original HanimeNew provider uses /rapi/v7/videos_manifests.
+        """
+        import secrets, time
         if not re.fullmatch(r"[A-Za-z0-9._-]+", slug):
             raise ProviderError("Invalid Hanime video slug.")
         timestamp = str(int(time.time()))
-        signature_input = f"{timestamp},Xkdi29,https://hanime.tv,mn2,{timestamp}"
-        signature = hashlib.sha256(signature_input.encode()).hexdigest()
-        payload = {"timestamp_unix":int(timestamp),"directive":"htv_player_handshake","slug":slug}
-        token = self._seal(payload)
-        browser = {
-            "User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36",
-            "Accept":"application/json, text/plain, */*",
-            "Accept-Language":"en-US,en;q=0.9",
-            "Origin":"https://hanime.tv",
-            "Referer":f"https://hanime.tv/videos/hentai/{slug}",
+        signature = secrets.token_hex(16)
+        url = f"{self.BASE_URL}/rapi/v7/videos_manifests/{quote(slug, safe='')}"
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+            "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Referer": f"{self.BASE_URL}/videos/hentai/{quote(slug, safe='')}",
+            "Origin": self.BASE_URL,
+            "x-signature": signature,
+            "x-time": timestamp,
+            "x-signature-version": "web2",
         }
-        timeout = aiohttp.ClientTimeout(total=35, connect=12)
-        async with aiohttp.ClientSession(timeout=timeout, headers=browser) as session:
-            # Establish site cookies before calling the dedicated auth host.
-            async with session.get(f"{self.BASE_URL}/videos/hentai/{quote(slug, safe='')}") as warm:
-                await warm.read()
-            headers = {
-                "Accept":"application/json",
-                "Content-Type":"application/json",
-                "Origin":"https://hanime.tv",
-                "Referer":f"https://hanime.tv/videos/hentai/{slug}",
-                "x-signature-version":"web2",
-                "x-signature":signature,
-                "x-time":timestamp,
-                "x-csrf-token":"null",
-            }
-            async with session.post(self.AUTH_URL, json={"token":token}, headers=headers) as response:
+        timeout = aiohttp.ClientTimeout(total=30, connect=10)
+        async with aiohttp.ClientSession(timeout=timeout, headers=headers) as session:
+            async with session.get(url) as response:
+                body = await response.text()
+                if response.status == 403:
+                    if "just a moment" in body.lower() or "cloudflare" in body.lower():
+                        raise ProviderError(
+                            "Hanime manifest endpoint is blocked by Cloudflare (HTTP 403) "
+                            "from this Heroku server. Hanime's edge challenge cannot be "
+                            "completed by the bot; use WatchHentai/HentaiHaven for this episode "
+                            "or retry from an allowed network."
+                        )
+                    raise ProviderError("Hanime manifest request was forbidden (HTTP 403).")
                 if response.status >= 400:
-                    body = (await response.text())[:240]
-                    raise ProviderError(f"Hanime handshake HTTP {response.status} from auth.hanime.tv: {body}")
-                response_token = response.headers.get("x-token")
-                if not response_token:
-                    raise ProviderError("Hanime handshake succeeded but response x-token header is missing.")
+                    raise ProviderError(f"Hanime manifest HTTP {response.status} from hanime.tv.")
                 try:
-                    decoded = self._open(response_token)
+                    payload = await response.json(content_type=None)
                 except Exception as exc:
-                    raise ProviderError(f"Hanime handshake response could not be decrypted: {type(exc).__name__}") from exc
-        streams = self._collect_streams(decoded)
+                    raise ProviderError("Hanime manifest returned non-JSON content.") from exc
+        manifest = payload.get("videos_manifest") if isinstance(payload, dict) else None
+        servers = manifest.get("servers") if isinstance(manifest, dict) else []
+        found: dict[str, dict[str, Any]] = {}
+        for server in servers or []:
+            for stream in (server.get("streams") or []) if isinstance(server, dict) else []:
+                src = stream.get("url") if isinstance(stream, dict) else None
+                kind = str(stream.get("kind") or "").lower() if isinstance(stream, dict) else ""
+                if not isinstance(src, str) or not src.startswith(("https://", "http://")):
+                    continue
+                if kind == "premium_alert":
+                    continue
+                found[src] = {
+                    "url": src,
+                    "label": f"{stream.get('height') or ''}p".strip("p") or str(kind or "Hanime stream"),
+                    "height": stream.get("height"),
+                    "headers": {"User-Agent": headers["User-Agent"], "Referer": headers["Referer"]},
+                }
+        streams = sorted(found.values(), key=lambda item: int(item.get("height") or 0), reverse=True)
         if not streams:
-            raise ProviderError("Hanime handshake returned no normal video streams for this slug.")
+            raise ProviderError("Hanime manifest contained no downloadable non-premium streams.")
         return streams
 
 class WatchHentaiProvider:
