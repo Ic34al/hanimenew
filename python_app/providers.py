@@ -216,23 +216,44 @@ class WatchHentaiProvider:
         if not re.fullmatch(r"[A-Za-z0-9-]+",slug): raise ProviderError("Invalid episode slug")
         data=await self.get("/watch/"+quote(slug,safe=""))
         sources=[]
+        # The upstream API nests the player payload under data.player. Its
+        # primary URL can be extensionless, so parse documented player fields
+        # explicitly before recursively scanning alternate source objects.
+        player=data.get("player") if isinstance(data.get("player"),dict) else {}
+        documented=[]
+        documented.extend(player.get("sources") or [])
+        if player.get("src"):
+            documented.append({"src":player.get("src"),"type":"video/"+str(player.get("type") or "mp4"),
+                               "label":"WatchHentai direct"})
+        for item in documented:
+            if not isinstance(item,dict): continue
+            val=item.get("src") or item.get("url") or item.get("file")
+            if isinstance(val,str) and urlparse(val).scheme in ("https","http") and urlparse(val).netloc:
+                sources.append({"url":val,"label":str(item.get("label") or item.get("quality") or "WatchHentai"),
+                                "type":str(item.get("type") or item.get("mimeType") or "video/mp4")})
         def scan(obj: Any, depth: int = 0):
-            if depth>7:return
+            if depth>8:return
             if isinstance(obj,dict):
                 mime=str(obj.get("type") or obj.get("mimeType") or obj.get("mime") or "")
                 for key in ("src","file","url","downloadUrl","originalSrc","alternateSrc"):
                     val=obj.get(key)
-                    if isinstance(val,str) and val.startswith("https://"):
+                    if isinstance(val,str) and urlparse(val).scheme in ("https","http") and urlparse(val).netloc:
                         path=urlparse(val).path.lower()
-                        if re.search(r"\.(mp4|m3u8|mpd|webm|mkv|mov|ts)$",path) or mime.startswith("video/") or "mpegurl" in mime:
+                        if (re.search(r"\.(mp4|m3u8|mpd|webm|mkv|mov|ts)$",path)
+                            or mime.startswith("video/") or "mpegurl" in mime):
                             sources.append({"url":val,"label":str(obj.get("label") or obj.get("quality") or key),"type":mime})
                 for val in obj.values():scan(val,depth+1)
             elif isinstance(obj,list):
                 for val in obj:scan(val,depth+1)
         scan(data)
         unique={x["url"]:x for x in sources}
-        if not unique: raise ProviderError("No direct downloadable video source was found for this episode.")
-        return {"title":str(data.get("seriesTitle") or data.get("title") or slug),"synopsis":str(data.get("synopsis") or data.get("description") or ""),"poster":str(data.get("seriesPoster") or data.get("thumbnail") or ""),"sources":list(unique.values())}
+        if not unique: raise ProviderError(
+            f"WatchHentai API returned episode metadata but no playable player source for '{slug}'."
+        )
+        return {"title":str(data.get("seriesTitle") or data.get("title") or slug),
+                "synopsis":str(data.get("synopsis") or data.get("description") or ""),
+                "poster":str(data.get("seriesPoster") or data.get("thumbnail") or player.get("thumbnail") or ""),
+                "sources":list(unique.values())}
 
 class MyAnimeListProvider:
     def __init__(self, client_id: str): self.client_id=client_id
