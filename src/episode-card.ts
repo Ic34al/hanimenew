@@ -49,7 +49,13 @@ export async function createEpisodeCard(
   // keeps every existing layout coordinate aligned while increasing output detail.
   const width = 1920;
   const height = 1080;
-  const posterWidth = 750;
+  // All drawing coordinates stay on the original 1280x720 design grid.
+  // Sharp scales this grid uniformly to the 1920x1080 output.
+  const layoutWidth = 1280;
+  const layoutHeight = 720;
+  const outputScale = width / layoutWidth;
+  const posterWidth = 500;
+  const posterPixelWidth = Math.round(posterWidth * outputScale);
   let poster: Buffer | undefined;
 
   if (data.poster && /^https:\/\//i.test(data.poster)) {
@@ -67,21 +73,21 @@ export async function createEpisodeCard(
   const titleRaw = String(data.title || "H-Anime").trim().replace(/\b[a-z]/g, letter => letter.toUpperCase()).slice(0, 100);
   // Fit title text to its actual panel width and reserve a fixed safe area
   // above the season/episode strip so long titles never collide or clip.
-  const rightTitleLines = wrapWords(titleRaw, 34, 3);
+  const rightTitleLines = wrapWords(titleRaw, 38, 2);
   const rightLongest = Math.max(1, ...rightTitleLines.map(line => line.length));
-  const rightTitleFont = Math.max(22, Math.min(38, Math.floor(620 / (rightLongest * 0.58))));
-  const rightTitleLineHeight = Math.round(rightTitleFont * 1.12);
-  const rightTitleStartY = 112;
+  const rightTitleFont = Math.max(22, Math.min(48, Math.floor(660 / (rightLongest * 0.56))));
+  const rightTitleLineHeight = Math.round(rightTitleFont * 1.08);
+  const rightTitleStartY = rightTitleLines.length > 1 ? 96 : 112;
   const rightTitleSvg = rightTitleLines.map((line, index) =>
     '<text x="552" y="' + (rightTitleStartY + index * rightTitleLineHeight) + '" font-size="' + rightTitleFont + '" font-weight="900" fill="#21103e">' + esc(line) + '</text>'
   ).join("");
-  const leftTitleLines = wrapWords(titleRaw, 27, 2);
+  const leftTitleLines = wrapWords(titleRaw, 25, 3);
   const leftLongest = Math.max(1, ...leftTitleLines.map(line => line.length));
-  const leftTitleFont = Math.max(18, Math.min(30, Math.floor(420 / (leftLongest * 0.62))));
+  const leftTitleFont = Math.max(20, Math.min(38, Math.floor(430 / (leftLongest * 0.62))));
   const leftTitleLineHeight = Math.round(leftTitleFont * 1.12);
   const leftTitleStartY = 610 - (leftTitleLines.length - 1) * leftTitleLineHeight;
   const leftTitleSvg = leftTitleLines.map((line, index) =>
-    '<text x="250" y="' + (leftTitleStartY + index * leftTitleLineHeight) + '" text-anchor="middle" font-family="Arial,sans-serif" font-size="' + leftTitleFont + '" font-weight="900" font-style="italic" fill="#fff" stroke="#e97838" stroke-width="4" paint-order="stroke" letter-spacing="-1">' + esc(line) + '</text>'
+    '<text x="250" y="' + (leftTitleStartY + index * leftTitleLineHeight) + '" text-anchor="middle" font-family="Arial,sans-serif" font-size="' + leftTitleFont + '" font-weight="900" font-style="italic" fill="#fff" stroke="#160e22" stroke-width="4" paint-order="stroke" letter-spacing="-1">' + esc(line) + '</text>'
   ).join("");
   const season = esc((data.season || "SEASON 1").toUpperCase().slice(0, 18));
   const episode = esc((data.episode || "EPISODE").toUpperCase().slice(0, 20));
@@ -114,9 +120,9 @@ export async function createEpisodeCard(
       <linearGradient id="purple" x1="0" y1="0" x2="1" y2="0"><stop stop-color="#5513a8"/><stop offset="1" stop-color="#8c28c7"/></linearGradient>
       <linearGradient id="shade" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity=".78"/></linearGradient>
     </defs>
-    <rect x="${posterWidth}" y="0" width="${width - posterWidth}" height="${height}" fill="url(#panel)"/>
-    <rect x="${posterWidth}" y="0" width="${width - posterWidth}" height="9" fill="#7622bd"/>
-    <rect x="0" y="0" width="${posterWidth}" height="720" fill="#33214c" opacity=".18"/>
+    <rect x="${posterWidth}" y="0" width="${layoutWidth - posterWidth}" height="${layoutHeight}" fill="url(#panel)"/>
+    <rect x="${posterWidth}" y="0" width="${layoutWidth - posterWidth}" height="9" fill="#7622bd"/>
+    <rect x="0" y="0" width="${posterWidth}" height="${layoutHeight}" fill="#33214c" opacity=".08"/>
     <rect x="30" y="28" width="270" height="54" rx="27" fill="#08070b"/>
     <text x="62" y="64" font-family="Arial,sans-serif" font-size="29" font-weight="900" fill="#fff">H-ANIME</text>
     <text x="190" y="64" font-family="Arial,sans-serif" font-size="25" font-weight="900" fill="#f04b9b">STREAM</text>
@@ -161,7 +167,7 @@ export async function createEpisodeCard(
   const layers: sharp.OverlayOptions[] = [];
   if (poster) {
     layers.push({
-      input: await sharp(poster).rotate().resize(posterWidth, height, { fit: "cover", position: "centre", withoutEnlargement: true }).jpeg({ quality: 100, chromaSubsampling: "4:4:4" }).toBuffer(),
+      input: await sharp(poster).rotate().resize(posterPixelWidth, height, { fit: "cover", position: "centre", kernel: sharp.kernel.lanczos3 }).sharpen({ sigma: 0.8 }).jpeg({ quality: 100, chromaSubsampling: "4:4:4" }).toBuffer(),
       left: 0,
       top: 0,
     });
