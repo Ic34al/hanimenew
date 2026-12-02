@@ -71,31 +71,32 @@ export async function createEpisodeCard(
   }
 
   const titleRaw = String(data.title || "H-Anime").trim().replace(/\b[a-z]/g, letter => letter.toUpperCase()).slice(0, 100);
-  // Fit title text to its actual panel width and reserve a fixed safe area
-  // above the season/episode strip so long titles never collide or clip.
-  const rightTitleLines = wrapWords(titleRaw, 38, 2);
+  // Keep the title visually tied to the divider: centered in a fixed title band,
+  // with a smaller two-line treatment only when the title genuinely needs it.
+  const rightTitleLines = wrapWords(titleRaw, 30, 2);
   const rightLongest = Math.max(1, ...rightTitleLines.map(line => line.length));
-  const rightTitleFont = Math.max(22, Math.min(48, Math.floor(660 / (rightLongest * 0.56))));
-  const rightTitleLineHeight = Math.round(rightTitleFont * 1.08);
-  const rightTitleStartY = rightTitleLines.length > 1 ? 96 : 112;
+  const rightTitleFont = Math.max(25, Math.min(48, Math.floor(690 / (rightLongest * 0.57))));
+  const rightTitleLineHeight = Math.round(rightTitleFont * 1.04);
+  const rightTitleStartY = rightTitleLines.length > 1 ? 105 : 145;
   const rightTitleSvg = rightTitleLines.map((line, index) =>
     '<text x="552" y="' + (rightTitleStartY + index * rightTitleLineHeight) + '" font-size="' + rightTitleFont + '" font-weight="900" fill="#21103e">' + esc(line) + '</text>'
   ).join("");
   const leftTitleLines = wrapWords(titleRaw, 25, 3);
   const leftLongest = Math.max(1, ...leftTitleLines.map(line => line.length));
-  const leftTitleFont = Math.max(20, Math.min(38, Math.floor(430 / (leftLongest * 0.62))));
+  const leftTitleFont = Math.max(20, Math.min(36, Math.floor(430 / (leftLongest * 0.62))));
   const leftTitleLineHeight = Math.round(leftTitleFont * 1.12);
   const leftTitleStartY = 610 - (leftTitleLines.length - 1) * leftTitleLineHeight;
   const leftTitleSvg = leftTitleLines.map((line, index) =>
-    '<text x="250" y="' + (leftTitleStartY + index * leftTitleLineHeight) + '" text-anchor="middle" font-family="Arial,sans-serif" font-size="' + leftTitleFont + '" font-weight="900" font-style="italic" fill="#fff" stroke="#160e22" stroke-width="4" paint-order="stroke" letter-spacing="-1">' + esc(line) + '</text>'
+    '<text x="250" y="' + (leftTitleStartY + index * leftTitleLineHeight) + '" text-anchor="middle" font-family="Arial,sans-serif" font-size="' + leftTitleFont + '" font-weight="900" fill="#fff" stroke="#160e22" stroke-width="4" paint-order="stroke">' + esc(line) + '</text>'
   ).join("");
   const season = esc((data.season || "SEASON 1").toUpperCase().slice(0, 18));
-  const episode = esc((data.episode || "EPISODE").toUpperCase().slice(0, 20));
+  const episodeDigits = String(data.episode || "").match(/\d+/)?.[0] || "01";
+  const episode = esc(("EPISODE " + episodeDigits.padStart(2, "0")).toUpperCase());
   const synopsisRaw = (data.synopsis || "Episode details unavailable.")
     .replace(/\s+/g, " ").trim().slice(0, 420);
-  const synopsisLines = wrapWords(synopsisRaw, 66, 3);
+  const synopsisLines = wrapWords(synopsisRaw, 48, 3);
   const synopsisSvg = synopsisLines.map((line, index) =>
-    `<text x="552" y="${320 + index * 35}" font-size="23" fill="#17142b">${esc(line)}</text>`
+    `<text x="552" y="${320 + index * 35}" font-size="21" fill="#17142b">${esc(line)}</text>`
   ).join("");
   const genres = (data.genres || []).map(x => x.trim()).filter(Boolean).slice(0, 4);
   const genreWidths = genres.map(g => Math.min(190, Math.max(104, g.length * 13 + 42)));
@@ -133,17 +134,16 @@ export async function createEpisodeCard(
 
     <g font-family="Arial,sans-serif">
       <text x="552" y="67" font-size="24" font-weight="900" fill="#111">H-ANIME <tspan fill="#ed4c98">/ STREAM</tspan></text>
-      <text x="1000" y="67" font-size="19" font-weight="bold" fill="#171323">HOME</text>
-      <text x="1100" y="67" font-size="19" font-weight="bold" fill="#171323">H-ANIME</text>
-      <text x="1210" y="67" text-anchor="end" font-size="19" font-weight="bold" fill="#171323">LIBRARY</text>
+      <text x="1040" y="67" text-anchor="middle" font-size="19" font-weight="bold" fill="#171323">HOME</text>
+      <text x="1195" y="67" text-anchor="middle" font-size="19" font-weight="bold" fill="#171323">LIBRARY</text>
       ${rightTitleSvg}
       <rect x="552" y="190" width="670" height="5" rx="3" fill="url(#purple)"/>
       <rect x="552" y="204" width="190" height="52" rx="26" fill="url(#purple)"/>
       <text x="647" y="238" text-anchor="middle" font-size="21" font-weight="900" fill="#fff">${season}</text>
-      <rect x="758" y="194" width="230" height="52" rx="26" fill="#fff" stroke="#6220a8" stroke-width="2"/>
-      <text x="873" y="228" text-anchor="middle" font-size="21" font-weight="900" fill="#24133d">${episode}</text>
-      <rect x="1095" y="190" width="125" height="52" rx="26" fill="#fff" stroke="#7622bd" stroke-width="2"/>
-      <text x="1157" y="224" text-anchor="middle" font-size="22" font-weight="900" fill="#7622bd">HD</text>
+      <rect x="758" y="204" width="230" height="52" rx="26" fill="#fff" stroke="#6220a8" stroke-width="2"/>
+      <text x="873" y="238" text-anchor="middle" font-size="21" font-weight="900" fill="#24133d">${episode}</text>
+      <rect x="1095" y="204" width="125" height="52" rx="26" fill="#fff" stroke="#7622bd" stroke-width="2"/>
+      <text x="1157" y="238" text-anchor="middle" font-size="22" font-weight="900" fill="#7622bd">HD</text>
       <text x="552" y="286" font-size="24" font-weight="900" fill="#7022b8">Synopsis</text>
       ${synopsisSvg}
       <rect x="552" y="420" width="280" height="54" rx="27" fill="url(#purple)"/>
