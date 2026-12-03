@@ -174,7 +174,21 @@ def inspect_download_page(slug: str):
                 str(node.get("data-url") or ""),
                 str(node.get("data-href") or ""),
             ]
-            searchable = " ".join([label, *attrs]).casefold()
+            parent_form = node.find_parent("form")
+            form_action = str(parent_form.get("action") or "") if parent_form else ""
+            details = {
+                "tag": node.name,
+                "label": label[:80],
+                "class": " ".join(node.get("class", []))[:120],
+                "type": str(node.get("type") or ""),
+                "href": safe_display(urllib.parse.urljoin(final_url, attrs[0])) if attrs[0].startswith(("https://", "http://", "/")) else attrs[0][:100],
+                "onclick": attrs[1][:240],
+                "data_url": attrs[2][:160],
+                "data_href": attrs[3][:160],
+                "form_action": safe_display(urllib.parse.urljoin(final_url, form_action)) if form_action else "",
+            }
+            print("DOWNLOAD_CONTROL_DETAIL", details)
+            searchable = " ".join([label, *attrs, form_action]).casefold()
             if "download" not in searchable and not re.search(r"\b\d{3,4}p\b", searchable):
                 continue
             target = next((value for value in attrs if value.startswith(("https://", "http://", "/"))), "")
