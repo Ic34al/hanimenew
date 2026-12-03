@@ -10,6 +10,11 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
+
+# When launched as "python tests/live_watchhentai_probe.py", make the repo
+# root importable so the probe can exercise the exact production providers.
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 BASE = os.getenv("WATCHHENTAI_API_BASE", "https://watchhentai-api.vercel.app/api").rstrip("/")
 SERIES_QUERY = os.getenv("LIVE_PROBE_SERIES", "Kegareboshi")
