@@ -210,18 +210,50 @@ class WatchHentaiProvider:
     async def search(self, query: str) -> list[dict[str,Any]]:
         q=query.strip()
         if not q:return []
+        search_error = None
         try:
-            rows=self._rows(await self.get("/search?q="+quote(q)))
-            if rows:return rows[:10]
-        except Exception as search_error:
-            first_error=search_error
-        else: first_error=None
-        rows=self._rows(await self.get("/series"))
-        norm=q.casefold()
-        matched=[x for x in rows if norm in x["title"].casefold() or norm in x["slug"].casefold()]
-        if matched:return matched[:10]
-        if first_error: raise first_error
+            data = await self.get("/search?q="+quote(q))
+            rows = self._rows(data)
+            if rows:
+                return rows[:10]
+        except Exception as exc:
+            search_error = exc
+            __import__("logging").getLogger("hanimenew").warning(
+                "WatchHentai search endpoint failed for %s: %s", q, exc
+            )
+
+        # The API's search-page parser can legitimately return an empty list
+        # when WatchHentai changes its HTML markup. Search multiple series
+        # archive pages rather than only page one; the API supports ?page=N.
+        norm = re.sub(r"[^a-z0-9]+", " ", q.casefold()).strip()
+        matched: dict[str, dict[str, Any]] = {}
+        archive_errors = []
+        for page in range(1, 6):
+            try:
+                data = await self.get("/series?page="+str(page))
+                for row in self._rows(data):
+                    title_norm = re.sub(r"[^a-z0-9]+", " ", row["title"].casefold()).strip()
+                    slug_norm = re.sub(r"[^a-z0-9]+", " ", row["slug"].casefold()).strip()
+                    if norm and (norm in title_norm or title_norm in norm or norm in slug_norm):
+                        matched[row["slug"]] = row
+            except Exception as exc:
+                archive_errors.append(str(exc))
+                __import__("logging").getLogger("hanimenew").warning(
+                    "WatchHentai series archive page %s failed: %s", page, exc
+                )
+                # If page one fails, later pages are unlikely to help.
+                if page == 1:
+                    break
+        if matched:
+            return list(matched.values())[:10]
+        if search_error and archive_errors:
+            raise ProviderError(
+                f"WatchHentai search failed ({search_error}); archive fallback failed ({archive_errors[0]})"
+            )
+        if search_error:
+            raise search_error
         return []
+
     async def series(self, slug: str) -> dict[str,Any]:
         if not re.fullmatch(r"[A-Za-z0-9-]+",slug): raise ProviderError("Invalid series slug")
         data=await self.get("/series/"+quote(slug,safe=""))
