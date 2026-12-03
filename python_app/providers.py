@@ -100,6 +100,18 @@ class HanimeProvider:
         walk(payload)
         return sorted(found.values(), key=lambda x:int(x.get("height") or 0), reverse=True)
 
+    @staticmethod
+    def _is_hls_stream(stream: dict[str, Any]) -> bool:
+        mime_type = str(stream.get("mime_type") or stream.get("mimeType") or "").lower()
+        extension = str(stream.get("extension") or "").lower().lstrip(".")
+        kind = str(stream.get("kind") or "").lower()
+        return (
+            extension in {"m3u8", "m3u"}
+            or "mpegurl" in mime_type
+            or "mpegurl" in kind
+            or kind in {"hls", "m3u8"}
+        )
+
     async def streams(self, slug: str) -> list[dict[str, Any]]:
         """Resolve streams through Hanime's public v7 manifest endpoint.
 
@@ -154,12 +166,7 @@ class HanimeProvider:
                     continue
                 mime_type = str(stream.get("mime_type") or stream.get("mimeType") or "").lower()
                 extension = str(stream.get("extension") or "").lower().lstrip(".")
-                is_hls = (
-                    extension in {"m3u8", "m3u"}
-                    or "mpegurl" in mime_type
-                    or "mpegurl" in kind
-                    or kind in {"hls", "m3u8"}
-                )
+                is_hls = self._is_hls_stream(stream)
                 found[src] = {
                     "url": src,
                     "label": f"{stream.get('height') or ''}p".strip("p") or str(kind or "Hanime stream"),
