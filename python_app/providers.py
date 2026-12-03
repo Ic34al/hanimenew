@@ -368,13 +368,14 @@ class WatchHentaiProvider:
                 return
             if isinstance(node, dict):
                 local_mime = str(node.get("type") or node.get("mimeType") or node.get("mime") or inherited_mime or "")
-                media_keys = {"src", "file", "url", "downloadUrl", "originalSrc", "alternateSrc"}
+                media_keys = ("src", "file", "url", "downloadUrl", "originalSrc", "alternateSrc")
+                media_key_set = set(media_keys)
                 for candidate_key in media_keys:
                     candidate = node.get(candidate_key)
                     if isinstance(candidate, str):
                         add(candidate, str(node.get("label") or node.get("quality") or candidate_key), local_mime)
                 for child_key, child in node.items():
-                    if child_key not in media_keys:
+                    if child_key not in media_key_set:
                         scan(child, child_key, local_mime, depth + 1)
                 return
             if isinstance(node, str) and key.lower() in {
@@ -404,7 +405,10 @@ class WatchHentaiProvider:
                         item.get("label") or item.get("host") or "WatchHentai download",
                         item.get("type") or item.get("mimeType") or "",
                         allow_extensionless=trust_download_sources)
-        return list(found.values())
+        def quality(source: dict[str, Any]) -> int:
+            match = re.search(r"(\\d{3,4})p", str(source.get("label") or ""), re.I)
+            return int(match.group(1)) if match else 0
+        return sorted(found.values(), key=quality, reverse=True)
 
     async def watch(self, slug: str) -> dict[str,Any]:
         if not re.fullmatch(r"[A-Za-z0-9-]+", slug):
