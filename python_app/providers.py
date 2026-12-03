@@ -1,5 +1,5 @@
 from __future__ import annotations
-import asyncio, re, unicodedata
+import asyncio, json, re, unicodedata
 from typing import Any
 from urllib.parse import quote, urlparse, urljoin, parse_qs, unquote
 from html import unescape
