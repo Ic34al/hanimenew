@@ -477,27 +477,27 @@ class WatchHentaiProvider:
             }
 
         # The documented player page commonly exposes var jw = {"file": "..."}.
-        jw = re.search(r"var\\s+jw\\s*=\\s*(\\{[\\s\\S]*?\\})\\s*(?:</script>|;)", page_html, re.I)
+        jw = re.search(r"var\s+jw\s*=\s*(\{[\s\S]*?\})\s*(?:</script>|;)", page_html, re.I)
         if jw:
-            file_match = re.search(r"""["']file["']\\s*:\\s*["']([^"']+)["']""", jw.group(1), re.I)
+            file_match = re.search(r"""["']file["']\s*:\s*["']([^"']+)["']""", jw.group(1), re.I)
             if file_match:
                 add(file_match.group(1), "WatchHentai JWPlayer file")
 
         # Some player versions expose quality-specific sources arrays instead.
-        for block in re.findall(r"sources\\s*:\\s*\\[([\\s\\S]*?)\\]", page_html, re.I):
-            for entry in re.finditer(r"\\{([\\s\\S]*?)\\}", block):
+        for block in re.findall(r"sources\s*:\s*\[([\s\S]*?)\]", page_html, re.I):
+            for entry in re.finditer(r"\{([\s\S]*?)\}", block):
                 body = entry.group(1)
-                file_match = re.search(r"""["']?(?:file|src)["']?\\s*:\\s*["']([^"']+)["']""", body, re.I)
+                file_match = re.search(r"""["']?(?:file|src)["']?\s*:\s*["']([^"']+)["']""", body, re.I)
                 if not file_match:
                     continue
-                type_match = re.search(r"""["']?type["']?\\s*:\\s*["']([^"']+)["']""", body, re.I)
-                label_match = re.search(r"""["']?label["']?\\s*:\\s*["']([^"']+)["']""", body, re.I)
+                type_match = re.search(r"""["']?type["']?\s*:\s*["']([^"']+)["']""", body, re.I)
+                label_match = re.search(r"""["']?label["']?\s*:\s*["']([^"']+)["']""", body, re.I)
                 add(file_match.group(1), label_match.group(1) if label_match else "WatchHentai player quality",
                     type_match.group(1) if type_match else "video/mp4")
 
         # JSON-LD can be the only source when the player script is minified.
         for match in re.finditer(
-            r'<script[^>]+type=["\\']application/ld\\+json["\\'][^>]*>([\\s\\S]*?)</script>',
+            r"<script[^>]+type=['\"]application/ld\+json['\"][^>]*>([\s\S]*?)</script>",
             page_html, re.I,
         ):
             try:
