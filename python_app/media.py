@@ -25,6 +25,15 @@ def _validate_media_url(url: str):
     return parsed
 
 
+def _looks_like_html(payload: bytes) -> bool:
+    """Detect HTML error/age-gate pages even when a host mislabels them as video."""
+    sample = (payload or b"")[:512].lstrip().lower()
+    return sample.startswith((
+        b"<!doctype html", b"<html", b"<head", b"<body",
+        b"<?xml", b"<script", b"<form",
+    ))
+
+
 async def download_video(url: str, folder: str, headers: dict | None = None,
                          referer: str | None = None, ffmpeg_binary: str = "ffmpeg",
                          force_hls: bool = False) -> Path:
@@ -69,11 +78,17 @@ async def download_video(url: str, folder: str, headers: dict | None = None,
                 written = 0
                 with target.open("wb") as out:
                     async for chunk in response.content.iter_chunked(1024 * 1024):
+                        if written == 0 and _looks_like_html(chunk):
+                            raise MediaError(
+                                "Provider returned an HTML page instead of video bytes "
+                                "(this can be a dead-link, consent, or access-denied page)."
+                            )
                         written += len(chunk)
                         if written > 1_990_000_000:
                             raise MediaError("Downloaded source exceeds Telegram's 2 GB safety limit.")
                         out.write(chunk)
     if not target.exists() or target.stat().st_size < 1024:
+        target.unlink(missing_ok=True)
         raise MediaError("Downloaded media is empty or invalid.")
     return target
 
