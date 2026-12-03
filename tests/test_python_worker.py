@@ -114,3 +114,21 @@ class HanimeAlternateProviderMatchTests(unittest.TestCase):
 
     def test_unrelated_series_is_not_accepted(self):
         self.assertLess(normalized_title_score("Kegareboshi", "Completely Different Show"), 0.92)
+
+
+class HanimeManifestMediaTypeTests(unittest.TestCase):
+    def test_extensionless_manifest_m3u8_uses_hls(self):
+        self.assertTrue(HanimeProvider._is_hls_stream({
+            "url": "https://cdn.example/stream/token",
+            "kind": "normal",
+            "extension": "m3u8",
+            "mime_type": "application/vnd.apple.mpegurl",
+        }))
+
+    def test_mp4_manifest_is_not_misclassified_as_hls(self):
+        self.assertFalse(HanimeProvider._is_hls_stream({
+            "url": "https://cdn.example/episode",
+            "kind": "normal",
+            "extension": "mp4",
+            "mime_type": "video/mp4",
+        }))
