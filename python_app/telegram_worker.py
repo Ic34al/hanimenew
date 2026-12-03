@@ -16,7 +16,7 @@ from pyrogram.errors import FloodWait
 from .config import Settings
 from .database import Database
 from .providers import WatchHentaiProvider, HanimeProvider, MyAnimeListProvider, ProviderError
-from .media import download_video, FFmpeg
+from .media import download_video, download_hanime_video, FFmpeg
 from .cards import make_episode_card, make_video_thumb
 from .uploader import TelegramPublisher
 from .hentai_haven import HentaiHavenProvider
@@ -270,8 +270,25 @@ class HanimeNewWorker:
                     except Exception as exc:
                         source_error = exc
                         LOG.warning("Source %s failed; trying next provider stream: %s", source.get("label"), exc)
+                if final_video is None and key.startswith("hanime:"):
+                    # Manifest URLs can return encrypted/anti-bot HTML to a plain
+                    # HTTP downloader. Use the site's maintained yt-dlp extractor.
+                    try:
+                        raw = await download_hanime_video(
+                            key.split(":", 1)[1],
+                            str(workdir / "hanime-extractor"),
+                            quality=os.getenv("HANIME_QUALITY", "720"),
+                        )
+                        final_video = await self.ffmpeg.remux_or_encode(
+                            raw, workdir, quality=os.getenv("HANIME_QUALITY", "720")
+                        )
+                        source_error = None
+                        LOG.info("Hanime yt-dlp fallback completed for %s", key)
+                    except Exception as exc:
+                        source_error = exc
+                        LOG.exception("Hanime yt-dlp fallback failed for %s", key)
                 if final_video is None:
-                    raise RuntimeError(f"All provider streams failed: {source_error}")
+                    raise RuntimeError(f"All provider streams and fallback download failed: {source_error}")
                 poster = meta.get("poster") or meta.get("thumbnail") or resolved["fallback"].get("poster")
                 episode = str(resolved.get("fallback", {}).get("episode_label") or key.split(":", 1)[1])
                 card = await make_episode_card(
