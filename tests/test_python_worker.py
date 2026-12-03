@@ -69,6 +69,21 @@ class HanimeHandshakeTests(unittest.TestCase):
         links = WatchHentaiProvider._extract_download_links(html)
         self.assertEqual(len(links), 1)
         self.assertEqual(links[0]["url"], "https://xupload.org/download/S/video_720p.mp4")
+    
+    def test_watchhentai_direct_href_and_data_url_mirrors_are_extracted(self):
+        html = """<div class="_4continuar">
+        <a href="https://mirror.example/episode-720p.mp4">Download 720p</a>
+        <button data-url="https://cdn.example/episode-1080p.mp4">Download 1080p</button>
+        <a href="https://watchhentai.net/watch/episode">WATCH ONLINE</a>
+        </div>"""
+        links = WatchHentaiProvider._extract_download_links(html)
+        self.assertEqual(
+            {item["url"] for item in links},
+            {
+                "https://mirror.example/episode-720p.mp4",
+                "https://cdn.example/episode-1080p.mp4",
+            },
+        )
 
     def test_watchhentai_media_extension_detection(self):
         self.assertTrue(WatchHentaiProvider._is_probable_media("https://cdn.example/episode.mp4"))
