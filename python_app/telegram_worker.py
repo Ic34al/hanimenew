@@ -664,7 +664,7 @@ class HanimeNewWorker:
                         reply_markup=InlineKeyboardMarkup(keyboard),
                     )
                     return await query.answer("Episode list ready")
-                key = f"{provider}:{slug}"
+                key = f"watchhentai:{slug}"
                 await query.answer("Starting episode upload…")
                 status_msg = await query.message.reply_text("Preparing selected episode. Creating a channel if no mapping exists…")
                 destination = await self.upload_episode(key, query.from_user.id, auto_create=True, series_hint=series_hint)
