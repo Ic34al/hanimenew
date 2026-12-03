@@ -406,7 +406,7 @@ class WatchHentaiProvider:
                         item.get("type") or item.get("mimeType") or "",
                         allow_extensionless=trust_download_sources)
         def quality(source: dict[str, Any]) -> int:
-            match = re.search(r"(\\d{3,4})p", str(source.get("label") or ""), re.I)
+            match = re.search(r"(\d{3,4})p", str(source.get("label") or ""), re.I)
             return int(match.group(1)) if match else 0
         return sorted(found.values(), key=quality, reverse=True)
 
