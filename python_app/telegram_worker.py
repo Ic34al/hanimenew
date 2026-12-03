@@ -153,7 +153,7 @@ class HanimeNewWorker:
                     "headers": x.get("headers") or {"Referer": "https://hanime.tv/"},
                     "is_hls": bool(x.get("is_hls")),
                 } for x in streams]
-            except ProviderError as hanime_error:
+            except Exception as hanime_error:
                 # Do not try a single WatchHentai source here. Let upload_episode
                 # run the unified WatchHentai + HentaiHaven fallback pipeline,
                 # which tries every candidate and validates actual media bytes.
@@ -342,6 +342,7 @@ class HanimeNewWorker:
                     except Exception:
                         LOG.warning("Could not refresh invite link for existing destination %s", destination)
                 source_error = None
+                source_failures: list[str] = []
                 final_video = None
                 for source in resolved["sources"]:
                     try:
@@ -354,6 +355,7 @@ class HanimeNewWorker:
                         break
                     except Exception as exc:
                         source_error = exc
+                        source_failures.append(f"{source.get('label') or 'primary'}: {str(exc)[:180]}")
                         LOG.warning("Source %s failed; trying next provider stream: %s", source.get("label"), exc)
                 if final_video is None and key.startswith("hanime:"):
                     alternate = await self._alternate_hanime_sources(resolved["title"])
@@ -378,6 +380,7 @@ class HanimeNewWorker:
                                 break
                             except Exception as exc:
                                 source_error = exc
+                                source_failures.append(f"{source.get('label') or 'alternate'}: {str(exc)[:180]}")
                                 LOG.warning("Alternate source %s failed: %s", source.get("label"), exc)
                 extractor_error_text = str(source_error or "").casefold()
                 extractor_retry_blocked = any(
@@ -402,10 +405,13 @@ class HanimeNewWorker:
                         source_error = exc
                         LOG.exception("Hanime yt-dlp fallback failed for %s", key)
                 if final_video is None:
+                    provider_error = str(resolved.get("fallback", {}).get("provider_error") or "")
+                    details = "; ".join(source_failures[-8:]) or "No source URL passed provider resolution."
                     raise RuntimeError(
-                        "No downloadable stream was available. Hanime may be rejecting this server "
-                        "with HTTP 403; exact WatchHentai/HentaiHaven alternatives were also unavailable. "
-                        f"Last provider error: {source_error}"
+                        "No downloadable media bytes were obtained. "
+                        "The worker tried every Hanime, WatchHentai and HentaiHaven candidate it could resolve. "
+                        f"Provider resolver: {provider_error[:220] or 'no resolver error reported'}. "
+                        f"Source attempts: {details[:1200]}"
                     )
                 if not destination:
                     if not self.user:
