@@ -6,6 +6,7 @@ import unittest
 from python_app.telegram_worker import KEY_RE
 from python_app.database import Database
 from python_app.providers import HanimeProvider, WatchHentaiProvider
+from python_app.media import hanime_format_selector
 import hashlib
 
 
@@ -85,3 +86,14 @@ class MongoDatabaseConfigTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class HanimeDownloaderFormatTests(unittest.TestCase):
+    def test_default_prefers_720_then_falls_back(self):
+        self.assertEqual(hanime_format_selector("720"), "720p/480p/360p/best")
+
+    def test_1080_falls_back_to_free_resolutions(self):
+        self.assertEqual(hanime_format_selector("1080"), "1080p/720p/480p/360p/best")
+
+    def test_invalid_quality_uses_720_default(self):
+        self.assertEqual(hanime_format_selector("auto"), "720p/480p/360p/best")
