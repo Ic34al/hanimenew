@@ -442,6 +442,74 @@ class WatchHentaiProvider:
             return int(match.group(1)) if match else 0
         return sorted(found.values(), key=quality, reverse=True)
 
+    @staticmethod
+    def _extract_player_page_sources(page_html: str) -> list[dict[str, Any]]:
+        """Extract real JWPlayer/JSON-LD file URLs from API-provided iframe pages."""
+        found: dict[str, dict[str, Any]] = {}
+
+        def add(raw: str, label: str, mime: str = "video/mp4") -> None:
+            value = unescape(str(raw or "")).replace("\\/", "/").strip()
+            for _ in range(3):
+                decoded = unquote(value)
+                if decoded == value:
+                    break
+                value = decoded
+            if not WatchHentaiProvider._is_probable_media(value, mime, False):
+                return
+            parsed = urlparse(value)
+            if parsed.scheme not in ("https", "http") or not parsed.netloc:
+                return
+            if parsed.hostname and (
+                parsed.hostname.lower() == "watchhentai.net"
+                or parsed.hostname.lower().endswith(".watchhentai.net")
+            ):
+                return
+            found[value] = {
+                "url": value,
+                "label": label,
+                "type": mime or "video/mp4",
+                "headers": {
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+                    "Referer": "https://watchhentai.net/",
+                    "Origin": "https://watchhentai.net",
+                },
+                "is_hls": "mpegurl" in str(mime).lower() or value.lower().split("?", 1)[0].endswith((".m3u8", ".m3u")),
+            }
+
+        # The documented player page commonly exposes var jw = {"file": "..."}.
+        jw = re.search(r"var\\s+jw\\s*=\\s*(\\{[\\s\\S]*?\\})\\s*(?:</script>|;)", page_html, re.I)
+        if jw:
+            file_match = re.search(r"""["']file["']\\s*:\\s*["']([^"']+)["']""", jw.group(1), re.I)
+            if file_match:
+                add(file_match.group(1), "WatchHentai JWPlayer file")
+
+        # Some player versions expose quality-specific sources arrays instead.
+        for block in re.findall(r"sources\\s*:\\s*\\[([\\s\\S]*?)\\]", page_html, re.I):
+            for entry in re.finditer(r"\\{([\\s\\S]*?)\\}", block):
+                body = entry.group(1)
+                file_match = re.search(r"""["']?(?:file|src)["']?\\s*:\\s*["']([^"']+)["']""", body, re.I)
+                if not file_match:
+                    continue
+                type_match = re.search(r"""["']?type["']?\\s*:\\s*["']([^"']+)["']""", body, re.I)
+                label_match = re.search(r"""["']?label["']?\\s*:\\s*["']([^"']+)["']""", body, re.I)
+                add(file_match.group(1), label_match.group(1) if label_match else "WatchHentai player quality",
+                    type_match.group(1) if type_match else "video/mp4")
+
+        # JSON-LD can be the only source when the player script is minified.
+        for match in re.finditer(
+            r'<script[^>]+type=["\\']application/ld\\+json["\\'][^>]*>([\\s\\S]*?)</script>',
+            page_html, re.I,
+        ):
+            try:
+                value = json.loads(match.group(1).strip())
+                if isinstance(value, dict):
+                    add(str(value.get("contentUrl") or ""), "WatchHentai player schema",
+                        str(value.get("encodingFormat") or "video/mp4"))
+            except Exception:
+                continue
+
+        return list(found.values())
+
     async def watch(self, slug: str) -> dict[str,Any]:
         if not re.fullmatch(r"[A-Za-z0-9-]+", slug):
             raise ProviderError("Invalid episode slug")
@@ -459,6 +527,46 @@ class WatchHentaiProvider:
             )
 
         sources = self._collect_video_sources(watch_data)
+
+        # The API returns player.originalSrc / alternateSrc even when its own
+        # scraper cannot extract player.sources. Fetch those exact iframe pages
+        # and parse their JWPlayer file/quality entries before treating the
+        # episode as unavailable.
+        player_scrape_errors = []
+        if not sources:
+            player = watch_data.get("player") if isinstance(watch_data.get("player"), dict) else {}
+            player_urls = [
+                value for value in (player.get("originalSrc"), player.get("alternateSrc"))
+                if isinstance(value, str) and value.startswith(("https://", "http://"))
+            ]
+            browser_headers = {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Accept-Language": "en-US,en;q=0.9",
+                "Referer": "https://watchhentai.net/",
+            }
+            timeout = aiohttp.ClientTimeout(total=25, connect=10)
+            for player_url in dict.fromkeys(player_urls):
+                try:
+                    async with aiohttp.ClientSession(timeout=timeout, headers=browser_headers) as session:
+                        async with session.get(player_url, allow_redirects=True) as response:
+                            if response.status >= 400:
+                                player_scrape_errors.append(f"player HTTP {response.status}")
+                                continue
+                            player_html = await response.text()
+                    for item in self._extract_player_page_sources(player_html):
+                        candidate = self._collect_video_sources({"sources": [item]})
+                        for source in candidate:
+                            if not any(existing["url"] == source["url"] for existing in sources):
+                                sources.append(source)
+                    if sources:
+                        break
+                except Exception as exc:
+                    player_scrape_errors.append(str(exc)[:180])
+                    __import__("logging").getLogger("hanimenew").warning(
+                        "WatchHentai iframe-player scrape failed for %s: %s", slug, exc
+                    )
+
         # Always query /download, not only when /watch returns zero candidates.
         # Some API versions provide a misleading player.src landing page while
         # /download contains the real quality-specific CDN links.
@@ -520,6 +628,7 @@ class WatchHentaiProvider:
                 f"/download fields=[{keys(download_data)}]. "
                 f"{'watch API: ' + str(watch_error) + '. ' if watch_error else ''}"
                 f"{'download API: ' + str(download_error) + '. ' if download_error else ''}"
+                f"{'player scrape: ' + '; '.join(player_scrape_errors) + '. ' if player_scrape_errors else ''}"
                 f"{'page scrape: ' + str(direct_scrape_error) if direct_scrape_error else ''}"
             )
 
