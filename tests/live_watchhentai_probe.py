@@ -1,0 +1,206 @@
+#!/usr/bin/env python3
+"""Live WatchHentai API/CDN smoke probe. Reads at most 1 KiB per candidate."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+BASE = os.getenv("WATCHHENTAI_API_BASE", "https://watchhentai-api.vercel.app/api").rstrip("/")
+SERIES_QUERY = os.getenv("LIVE_PROBE_SERIES", "Kegareboshi")
+EPISODE_NUMBER = int(os.getenv("LIVE_PROBE_EPISODE", "3"))
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36"
+
+
+def request(url: str, *, headers: dict | None = None, byte_range: bool = False):
+    req_headers = {"User-Agent": UA, "Accept": "*/*", **(headers or {})}
+    if byte_range:
+        req_headers["Range"] = "bytes=0-1023"
+    req = urllib.request.Request(url, headers=req_headers)
+    try:
+        response = urllib.request.urlopen(req, timeout=18)
+        try:
+            body = response.read(1024 if byte_range else 2_000_000)
+            return response.status, response.headers, response.geturl(), body
+        finally:
+            response.close()
+    except urllib.error.HTTPError as exc:
+        body = exc.read(1024)
+        return exc.code, exc.headers, exc.geturl(), body
+
+
+def get_json(path: str) -> dict:
+    url = BASE + path
+    status, headers, final, body = request(url, headers={"Accept": "application/json"})
+    if status >= 400:
+        raise RuntimeError(f"{path}: HTTP {status}")
+    try:
+        payload = json.loads(body.decode("utf-8", "replace"))
+    except Exception as exc:
+        raise RuntimeError(f"{path}: non-JSON response ({headers.get('Content-Type')})") from exc
+    if payload.get("success") is False:
+        raise RuntimeError(f"{path}: {payload.get('error')}")
+    data = payload.get("data", payload)
+    return data if isinstance(data, dict) else {"items": data}
+
+
+def rows(data):
+    if isinstance(data, list):
+        return data
+    for key in ("results", "items", "series", "data"):
+        value = data.get(key) if isinstance(data, dict) else None
+        if isinstance(value, list):
+            return value
+    return []
+
+
+def norm(value: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", value.casefold()).strip()
+
+
+def episode_no(item: dict) -> int | None:
+    for key in ("number", "episode", "episodeNumber", "episode_number"):
+        try:
+            if item.get(key) is not None:
+                return int(item[key])
+        except (TypeError, ValueError):
+            pass
+    title = str(item.get("title") or "")
+    match = re.search(r"(?:episode|ep)\s*(\d+)", title, re.I)
+    return int(match.group(1)) if match else None
+
+
+def source_candidates(payload: dict, endpoint: str):
+    found = {}
+    player = payload.get("player") if isinstance(payload.get("player"), dict) else {}
+    for item in player.get("sources") or []:
+        if isinstance(item, dict):
+            url = item.get("src") or item.get("file") or item.get("url")
+            if isinstance(url, str):
+                found[url] = str(item.get("label") or item.get("type") or "player source")
+    if player.get("src"):
+        found[str(player["src"])] = "player src"
+    for item in payload.get("sources") or []:
+        if isinstance(item, dict):
+            url = item.get("url") or item.get("src")
+            if isinstance(url, str):
+                found[url] = str(item.get("label") or item.get("host") or "download source")
+    return [(url, label) for url, label in found.items()]
+
+
+def safe_display(url: str) -> str:
+    parsed = urllib.parse.urlsplit(url)
+    return f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
+
+
+def probe_media(url: str):
+    headers = {"Referer": "https://watchhentai.net/"}
+    status, response_headers, final_url, body = request(url, headers=headers, byte_range=True)
+    ctype = (response_headers.get("Content-Type") or "").lower()
+    final = urllib.parse.urlsplit(final_url)
+    if status >= 400:
+        return False, f"HTTP {status} {final.netloc} {ctype}"
+    if "text/html" in ctype or body.lstrip().lower().startswith((b"<!doctype html", b"<html")):
+        return False, f"HTML page returned by {final.netloc} ({ctype or 'unknown content-type'})"
+    if "mpegurl" in ctype or body.lstrip().startswith(b"#EXTM3U"):
+        text = body.decode("utf-8", "replace")
+        segment = next((line.strip() for line in text.splitlines()
+                        if line.strip() and not line.startswith("#")), "")
+        if segment:
+            segment_url = urllib.parse.urljoin(final_url, segment)
+            seg_status, seg_headers, seg_final, seg_body = request(
+                segment_url, headers=headers, byte_range=True
+            )
+            seg_type = (seg_headers.get("Content-Type") or "").lower()
+            if seg_status < 400 and "text/html" not in seg_type and not seg_body.lstrip().lower().startswith(b"<html"):
+                return True, f"HLS playlist + first segment reachable ({seg_status}, {seg_type or 'unknown type'})"
+            return False, f"HLS playlist present but first segment failed: HTTP {seg_status} {seg_type}"
+        return False, "HLS playlist has no media segments"
+    if ctype.startswith("video/") or "application/octet-stream" in ctype or response_headers.get("Content-Range"):
+        return True, f"media bytes reachable: HTTP {status}, {ctype or 'range response'}"
+    return False, f"not confirmed as media: HTTP {status}, {ctype or 'unknown content-type'}"
+
+
+def main():
+    print(f"LIVE_PROBE base={BASE} series={SERIES_QUERY!r} episode={EPISODE_NUMBER}")
+    series_candidates = []
+    search_error = None
+    try:
+        search_data = get_json("/search?q=" + urllib.parse.quote(SERIES_QUERY))
+        for row in rows(search_data):
+            title = str(row.get("title") or row.get("name") or "")
+            slug = str(row.get("slug") or row.get("url") or "").rstrip("/").split("/")[-1]
+            if title and slug and norm(title) == norm(SERIES_QUERY):
+                series_candidates.append((slug, title))
+    except Exception as exc:
+        search_error = str(exc)
+        print("SEARCH_ERROR", search_error)
+
+    if not series_candidates:
+        for page in range(1, 6):
+            try:
+                data = get_json("/series?page=" + str(page))
+                for row in rows(data):
+                    title = str(row.get("title") or row.get("name") or "")
+                    slug = str(row.get("slug") or row.get("url") or "").rstrip("/").split("/")[-1]
+                    if title and slug and norm(title) == norm(SERIES_QUERY):
+                        series_candidates.append((slug, title))
+            except Exception as exc:
+                print(f"SERIES_ARCHIVE_ERROR page={page}: {exc}")
+                if page == 1:
+                    break
+    print("SERIES_MATCHES", series_candidates)
+
+    episode_slugs = []
+    for series_slug, title in series_candidates:
+        try:
+            data = get_json("/series/" + urllib.parse.quote(series_slug, safe=""))
+            for ep in data.get("episodes") or []:
+                if episode_no(ep) == EPISODE_NUMBER:
+                    slug = str(ep.get("slug") or ep.get("url") or "").rstrip("/").split("/")[-1]
+                    if slug:
+                        episode_slugs.append(slug)
+        except Exception as exc:
+            print(f"SERIES_DETAIL_ERROR {series_slug}: {exc}")
+
+    guessed = re.sub(r"[^a-z0-9]+", "-", SERIES_QUERY.casefold()).strip("-")
+    episode_slugs.append(f"{guessed}-episode-{EPISODE_NUMBER}-id-01")
+    episode_slugs = list(dict.fromkeys(episode_slugs))
+    print("EPISODE_SLUGS", episode_slugs)
+
+    playable = []
+    for slug in episode_slugs:
+        for endpoint in ("watch", "download"):
+            path = f"/{endpoint}/" + urllib.parse.quote(slug, safe="")
+            try:
+                payload = get_json(path)
+            except Exception as exc:
+                print(f"API_ERROR {path}: {exc}")
+                continue
+            candidates = source_candidates(payload, endpoint)
+            print(f"API_OK {path} candidates={len(candidates)} keys={sorted(payload.keys())}")
+            for url, label in candidates:
+                try:
+                    ok, detail = probe_media(url)
+                except Exception as exc:
+                    ok, detail = False, str(exc)
+                print(f"MEDIA_PROBE {'PASS' if ok else 'FAIL'} label={label!r} url={safe_display(url)} detail={detail}")
+                if ok:
+                    playable.append((slug, endpoint, url, label))
+    if playable:
+        print("LIVE_PROBE_RESULT=PASS")
+        print("PLAYABLE_CANDIDATE_COUNT", len(playable))
+        return 0
+    print("LIVE_PROBE_RESULT=FAIL")
+    print("No API candidate delivered a confirmed video byte or playable HLS segment.")
+    if search_error:
+        print("Initial search error was:", search_error)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
