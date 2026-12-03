@@ -545,7 +545,7 @@ class HanimeNewWorker:
                  "User session: not configured. Channel creation and large uploads are disabled.")
             )
             await message.reply_text(
-                "HanimeNew Python worker is running. Providers: Hanime, WatchHentai, HentaiHaven, MAL enrichment. Upload queue: ready.\\n" + user_state
+                "HanimeNew Python worker is running. Media provider: WatchHentai only. MAL metadata enrichment: optional. Upload queue: ready.\\n" + user_state
             )
 
         @self.bot.on_message(filters.command("search"))
