@@ -139,8 +139,12 @@ class HanimeNewWorker:
             if not item:
                 raise ProviderError("Hanime slug was not found in the provider search index.")
             title = str(item.get("title") or slug).strip()
-            fallback = {"title": title, "synopsis": item.get("description") or "",
-                        "poster": item.get("poster") or item.get("cover") or "", "genres": item.get("tags") or []}
+            fallback = {
+                "title": title,
+                "synopsis": item.get("description") or "",
+                "poster": item.get("poster") or item.get("cover") or "",
+                "genres": item.get("tags") or [],
+            }
             try:
                 streams = await self.hanime.streams(slug)
                 normalized = [{
@@ -150,80 +154,15 @@ class HanimeNewWorker:
                     "is_hls": bool(x.get("is_hls")),
                 } for x in streams]
             except ProviderError as hanime_error:
-                # Hanime's Cloudflare challenge blocks Heroku. Use the independent
-                # WatchHentai catalogue only when title + episode number match safely.
-                if "403" not in str(hanime_error) and "Cloudflare" not in str(hanime_error):
-                    raise
-                import difflib
-                episode_match = re.search(r"(?:episode|ep)?\s*(\d{1,3})\s*$", title, re.I)
-                if not episode_match:
-                    raise ProviderError(
-                        "Hanime is Cloudflare-blocked and this title has no clear episode number; "
-                        "use /search on the WatchHentai result instead."
-                    ) from hanime_error
-                episode_number = int(episode_match.group(1))
-                series_title = title[:episode_match.start()].strip(" -_:.")
-                candidates = await self.wh.search(series_title)
-                def title_score(candidate: str) -> float:
-                    left = re.sub(r"[^a-z0-9]+", " ", candidate.casefold()).strip()
-                    right = re.sub(r"[^a-z0-9]+", " ", series_title.casefold()).strip()
-                    if left == right: return 1.0
-                    if left and right and (left in right or right in left): return 0.93
-                    return difflib.SequenceMatcher(None, left, right).ratio()
-                candidates = sorted(candidates, key=lambda x: title_score(str(x.get("title") or "")), reverse=True)
-
-                # Search indexes can miss a series even when its episode URL works.
-                # Try the provider's episode slug convention as a candidate, but
-                # only continue if /watch returns a verified HTTP(S) media source.
-                episode_candidates = []
-                if candidates and title_score(str(candidates[0].get("title") or "")) >= 0.88:
-                    wh_series = await self.wh.series(candidates[0]["slug"])
-                    wh_episode = next((ep for ep in wh_series.get("episodes", [])
-                                       if int(ep.get("number") or 0) == episode_number), None)
-                    if wh_episode:
-                        episode_candidates.append((wh_episode["slug"], wh_series))
-                if not episode_candidates:
-                    series_slug = re.sub(r"[^a-z0-9]+", "-", series_title.casefold()).strip("-")
-                    episode_candidates.append((f"{series_slug}-episode-{episode_number}-id-01", None))
-
-                normalized, wh_data, wh_series, wh_episode_slug = [], {}, {}, ""
-                last_watch_error = None
-                for candidate_slug, matched_series in episode_candidates:
-                    try:
-                        candidate_data = await self.wh.watch(candidate_slug)
-                        candidate_sources = candidate_data.get("sources") or []
-                        candidate_normalized = [
-                            {"url": x.get("url") or x.get("src"), "label": x.get("label") or "WatchHentai",
-                             "headers": {"Referer": "https://watchhentai.net/"}}
-                            for x in candidate_sources
-                            if isinstance(x.get("url") or x.get("src"), str)
-                            and urlparse(x.get("url") or x.get("src")).scheme in ("https", "http")
-                        ]
-                        if not candidate_normalized:
-                            raise ProviderError("WatchHentai returned no usable media source for this episode.")
-                        normalized, wh_data = candidate_normalized, candidate_data
-                        wh_series = matched_series or {}
-                        wh_episode_slug = candidate_slug
-                        break
-                    except Exception as watch_error:
-                        last_watch_error = watch_error
-
-                if not normalized:
-                    raise ProviderError(
-                        f"Hanime is Cloudflare-blocked. WatchHentai could not resolve the verified episode "
-                        f"route for '{series_title}' episode {episode_number}. "
-                        f"Last WatchHentai error: {str(last_watch_error or 'no matching episode')[:220]}"
-                    ) from hanime_error
-
-                fallback = {
-                    "title": wh_series.get("title") or wh_data.get("seriesTitle") or wh_data.get("title") or title,
-                    "synopsis": wh_series.get("synopsis") or wh_data.get("synopsis") or "",
-                    "poster": wh_series.get("poster") or wh_data.get("seriesPoster") or wh_data.get("thumbnail") or "",
-                    "genres": wh_series.get("genres") or wh_data.get("genres") or [],
-                }
-                fallback["episode_label"] = f"Episode {episode_number}"
-                fallback["watchhentai_episode_slug"] = wh_episode_slug
-                LOG.warning("Hanime Cloudflare block; verified WatchHentai fallback episode=%s", wh_episode_slug)
+                # Do not try a single WatchHentai source here. Let upload_episode
+                # run the unified WatchHentai + HentaiHaven fallback pipeline,
+                # which tries every candidate and validates actual media bytes.
+                LOG.warning(
+                    "Hanime direct stream resolution failed; deferring to alternate providers: %s",
+                    hanime_error,
+                )
+                normalized = []
+                fallback["provider_error"] = str(hanime_error)[:300]
         else:
             import base64
             if "/" in slug:
@@ -244,7 +183,7 @@ class HanimeNewWorker:
                         "synopsis": series.get("synopsis") or "", "poster": series.get("poster") or data.get("poster") or "",
                         "genres": []}
         normalized = [x for x in normalized if isinstance(x.get("url"), str) and urlparse(x["url"]).scheme in ("https", "http")]
-        if not normalized:
+        if not normalized and provider != "hanime":
             raise ProviderError("Provider returned no usable video streams.")
         return {"title": str(fallback["title"]), "fallback": fallback, "sources": normalized}
 
