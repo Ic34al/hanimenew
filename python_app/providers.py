@@ -325,15 +325,6 @@ class WatchHentaiProvider:
                             player_url = ""
                             if frame:
                                 player_url = str(frame.get("data-litespeed-src") or frame.get("data-src") or frame.get("src") or "")
-                            if not player_url:
-                                match = re.search(
-                                    r'<iframe[^>]*(?:id=["\\']search_iframe["\\']|class=["\\'][^"\\']*metaframe[^"\\']*["\\'])[^>]*>',
-                                    page_html, re.I,
-                                )
-                                if match:
-                                    src_match = re.search(r'(?:data-litespeed-src|data-src|src)=["\\']([^"\\']+)["\\']', match.group(0), re.I)
-                                    if src_match:
-                                        player_url = unescape(src_match.group(1))
                             if player_url:
                                 player_url = urljoin(page_url, player_url)
                                 direct = self._unwrap_player_source(player_url)
@@ -344,27 +335,40 @@ class WatchHentaiProvider:
                                         async with session.get(player_url, allow_redirects=True) as player_response:
                                             if player_response.status < 400:
                                                 player_html = await player_response.text()
-                                                jw = re.search(r'var\\s+jw\\s*=\\s*(\\{[\\s\\S]*?\\})\\s*(?:</script>|;)', player_html, re.I)
-                                                if jw:
-                                                    file_match = re.search(r'["\\']file["\\']\\s*:\\s*["\\']([^"\\']+)["\\']', jw.group(1), re.I)
-                                                    if file_match:
-                                                        add(unescape(file_match.group(1)).replace("\\\\/", "/"),
-                                                            "WatchHentai JWPlayer file", "video/mp4", allow_extensionless=True)
-                                                schema_match = re.search(
-                                                    r'<script[^>]+type=["\\']application/ld\\+json["\\'][^>]*>([\\s\\S]*?)</script>',
+                                                player_soup = BeautifulSoup(player_html, "lxml")
+                                                script_text = "\\n".join(
+                                                    script.get_text(" ", strip=True)
+                                                    for script in player_soup.find_all("script")
+                                                )
+                                                jw = re.search(
+                                                    r"var\\s+jw\\s*=\\s*(\\{[\\s\\S]*?\\})\\s*(?:</script>|;)",
                                                     player_html, re.I,
                                                 )
-                                                if schema_match:
+                                                if jw:
+                                                    file_match = re.search(r'"file"\\s*:\\s*"([^"]+)"', jw.group(1), re.I)
+                                                    if file_match:
+                                                        add(unescape(file_match.group(1)).replace(chr(92) + "/", "/"),
+                                                            "WatchHentai JWPlayer file", "video/mp4", allow_extensionless=True)
+                                                schema_node = player_soup.find("script", attrs={"type": "application/ld+json"})
+                                                if schema_node:
                                                     try:
-                                                        schema = json.loads(schema_match.group(1).strip())
+                                                        schema = json.loads(schema_node.get_text(strip=True))
                                                         add(schema.get("contentUrl"), "WatchHentai player schema", "video/mp4", allow_extensionless=True)
                                                     except Exception:
                                                         pass
-                                                src_block = re.search(r'sources\\s*:\\s*\\[([\\s\\S]*?)\\]', player_html, re.I)
-                                                if src_block:
-                                                    for file_match in re.finditer(r'["\\']?file["\\']?\\s*:\\s*["\\']([^"\\']+)["\\']', src_block.group(1), re.I):
-                                                        add(unescape(file_match.group(1)).replace("\\\\/", "/"),
-                                                            "WatchHentai quality source", "video/mp4", allow_extensionless=True)
+                                                if not sources:
+                                                    sources_block = re.search(
+                                                        r"sources\\s*:\\s*\\[([\\s\\S]*?)\\]",
+                                                        script_text or player_html, re.I,
+                                                    )
+                                                    if sources_block:
+                                                        for file_match in re.finditer(r'"file"\\s*:\\s*"([^"]+)"', sources_block.group(1), re.I):
+                                                            add(unescape(file_match.group(1)).replace(chr(92) + "/", "/"),
+                                                                "WatchHentai quality source", "video/mp4", allow_extensionless=True)
+                                    except Exception as player_error:
+                                        __import__("logging").getLogger("hanimenew").warning(
+                                            "WatchHentai embedded player fallback failed for %s: %s", slug, player_error
+                                        )
                                     except Exception as player_error:
                                         LOG = __import__("logging").getLogger("hanimenew")
                                         LOG.warning("WatchHentai embedded player fallback failed for %s: %s", slug, player_error)
