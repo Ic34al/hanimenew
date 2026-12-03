@@ -6,8 +6,22 @@ import unittest
 from python_app.telegram_worker import KEY_RE, split_series_episode_title, normalized_title_score, HanimeNewWorker
 from python_app.database import Database
 from python_app.providers import HanimeProvider, WatchHentaiProvider
-from python_app.media import hanime_format_selector
+from python_app.media import hanime_format_selector, _looks_like_html
 import hashlib
+
+
+class MediaPayloadValidationTests(unittest.TestCase):
+    def test_rejects_html_even_when_host_claims_video(self):
+        self.assertTrue(_looks_like_html(b"<!doctype html><html><body>Access denied</body></html>"))
+
+    def test_rejects_age_gate_html(self):
+        self.assertTrue(_looks_like_html(b"  <html><body>Age verification</body></html>"))
+
+    def test_accepts_mp4_binary_header(self):
+        self.assertFalse(_looks_like_html(b"\\x00\\x00\\x00\\x18ftypisom" + b"\\x00" * 32))
+
+    def test_accepts_hls_playlist_header(self):
+        self.assertFalse(_looks_like_html(b"#EXTM3U\\n#EXT-X-VERSION:3\\n"))
 
 
 class EpisodeKeyTests(unittest.TestCase):
