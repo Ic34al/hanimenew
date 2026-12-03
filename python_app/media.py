@@ -26,13 +26,14 @@ def _validate_media_url(url: str):
 
 
 async def download_video(url: str, folder: str, headers: dict | None = None,
-                         referer: str | None = None, ffmpeg_binary: str = "ffmpeg") -> Path:
+                         referer: str | None = None, ffmpeg_binary: str = "ffmpeg",
+                         force_hls: bool = False) -> Path:
     parsed = _validate_media_url(url)
     os.makedirs(folder, exist_ok=True)
     request_headers = {"User-Agent": "Mozilla/5.0", "Accept": "*/*", **(headers or {})}
     if referer:
         request_headers["Referer"] = referer
-    is_hls = parsed.path.lower().endswith(".m3u8")
+    is_hls = force_hls or parsed.path.lower().endswith((".m3u8", ".m3u"))
     target = Path(folder) / ("source.mp4" if is_hls else ("source" + (Path(parsed.path).suffix.lower() if Path(parsed.path).suffix.lower() in VIDEO_EXTS else ".mp4")))
     if is_hls:
         binary = shutil.which(ffmpeg_binary)
