@@ -28,15 +28,15 @@ class EpisodeKeyTests(unittest.TestCase):
     def test_watchhentai_key(self):
         self.assertIsNotNone(KEY_RE.fullmatch("watchhentai:episode-01"))
 
-    def test_hanime_key(self):
-        self.assertIsNotNone(KEY_RE.fullmatch("hanime:video-slug_01"))
+    def test_hanime_key_is_disabled(self):
+        self.assertIsNone(KEY_RE.fullmatch("hanime:video-slug_01"))
 
-    def test_hentaihaven_readable_path(self):
-        self.assertIsNotNone(KEY_RE.fullmatch("hh:series-slug/episode-01"))
+    def test_hentaihaven_readable_path_is_disabled(self):
+        self.assertIsNone(KEY_RE.fullmatch("hh:series-slug/episode-01"))
 
-    def test_hentaihaven_base64_id(self):
+    def test_hentaihaven_base64_id_is_disabled(self):
         encoded = base64.b64encode(b"series-slug/episode-01").decode()
-        self.assertIsNotNone(KEY_RE.fullmatch("hh:" + encoded))
+        self.assertIsNone(KEY_RE.fullmatch("hh:" + encoded))
 
     def test_rejects_unknown_provider(self):
         self.assertIsNone(KEY_RE.fullmatch("anime:season-1-episode-1"))
