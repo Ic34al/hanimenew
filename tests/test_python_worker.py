@@ -405,19 +405,7 @@ class HanimeFallbackCandidateAggregationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(worker.wh.slug, "kegareboshi-episode-3-id-01")
         self.assertEqual(len(sources), 1)
 
-    async def test_hanime_403_is_deferred_to_unified_provider_fallback(self):
-        class FakeHanime:
-            async def search(self, slug, per_page=50):
-                return {"results": [{"slug": slug, "title": "Kegareboshi 3"}]}
-
-            async def streams(self, slug):
-                raise RuntimeError("Hanime request timed out")
-
+    async def test_hanime_provider_is_disabled_in_watchhentai_only_worker(self):
         worker = object.__new__(HanimeNewWorker)
-        worker.hanime = FakeHanime()
-
-        resolved = await worker._resolve("hanime:kegareboshi-3")
-
-        self.assertEqual(resolved["title"], "Kegareboshi 3")
-        self.assertEqual(resolved["sources"], [])
-        self.assertIn("timed out", resolved["fallback"]["provider_error"])
+        with self.assertRaisesRegex(ValueError, "WatchHentai only"):
+            await worker._resolve("hanime:kegareboshi-3")
