@@ -305,22 +305,39 @@ class WatchHentaiProvider:
         found: dict[str, dict[str, str]] = {}
         patterns = [
             re.compile(r"""(?:window[.])?location[.]href\s*=\s*['"]([^'"]+)['"]""", re.I),
+            re.compile(r"""(?:window[.])?location[.]assign[(]\s*['"]([^'"]+)['"]""", re.I),
             re.compile(r"""window[.]open[(]\s*['"]([^'"]+)['"]""", re.I),
         ]
         for container in containers:
-            for button in container.select("button, a"):
+            for button in container.select("button, a, [data-url], [data-href]"):
                 label = button.get_text(" ", strip=True)
-                if "watch online" in label.lower() or "play-circle" in " ".join(button.get("class", [])):
+                classes = " ".join(button.get("class", []))
+                if "watch online" in label.lower() or "play-circle" in classes:
                     continue
-                raw = str(button.get("onclick") or button.get("href") or "")
-                for pattern in patterns:
-                    match = pattern.search(raw)
-                    if match:
-                        candidate = urljoin("https://watchhentai.net/", unescape(match.group(1)))
-                        parsed = urlparse(candidate)
-                        if parsed.scheme in ("https", "http") and parsed.netloc and not parsed.hostname.endswith("watchhentai.net"):
-                            found[candidate] = {"url": candidate, "label": label or "WatchHentai download"}
-                        break
+                raw_values = [
+                    str(button.get("onclick") or ""),
+                    str(button.get("href") or ""),
+                    str(button.get("data-url") or ""),
+                    str(button.get("data-href") or ""),
+                ]
+                extracted = []
+                for raw in raw_values:
+                    if not raw or raw == "#":
+                        continue
+                    if raw.startswith(("https://", "http://", "//", "/")):
+                        extracted.append(raw)
+                    for pattern in patterns:
+                        match = pattern.search(raw)
+                        if match:
+                            extracted.append(match.group(1))
+                for raw in extracted:
+                    candidate = urljoin("https://watchhentai.net/", unescape(raw).strip())
+                    parsed = urlparse(candidate)
+                    if (parsed.scheme in ("https", "http") and parsed.netloc
+                            and parsed.hostname
+                            and parsed.hostname.lower() not in {"watchhentai.net", "www.watchhentai.net"}
+                            and not parsed.hostname.lower().endswith(".watchhentai.net")):
+                        found[candidate] = {"url": candidate, "label": label or "WatchHentai download"}
         return list(found.values())
 
     @staticmethod
@@ -546,6 +563,8 @@ class WatchHentaiProvider:
                 "Referer": "https://watchhentai.net/",
             }
             timeout = aiohttp.ClientTimeout(total=25, connect=10)
+            # Do not stop at the first iframe: the primary player can expose
+            # a stale CDN URL while the alternate player still has a live mirror.
             for player_url in dict.fromkeys(player_urls):
                 try:
                     async with aiohttp.ClientSession(timeout=timeout, headers=browser_headers) as session:
@@ -559,8 +578,6 @@ class WatchHentaiProvider:
                         for source in candidate:
                             if not any(existing["url"] == source["url"] for existing in sources):
                                 sources.append(source)
-                    if sources:
-                        break
                 except Exception as exc:
                     player_scrape_errors.append(str(exc)[:180])
                     __import__("logging").getLogger("hanimenew").warning(
@@ -581,43 +598,48 @@ class WatchHentaiProvider:
                 "WatchHentai /download API failed for %s: %s", slug, exc
             )
 
-        # Final fallback: scrape the site's published download buttons only
-        # when both API routes failed to expose any usable candidate.
+        # Always scrape the canonical download page and both known page URLs.
+        # The API may return one stale HStorage URL while the download page still
+        # exposes alternate mirrors (e.g. XUpload). A non-empty source list is
+        # not proof that any CDN is alive; the worker validates every candidate.
         direct_scrape_error = None
-        if not sources:
-            page_urls = [
-                f"https://watchhentai.net/download/{encoded_slug}/",
-                f"https://watchhentai.net/videos/{encoded_slug}/",
-            ]
-            browser_headers = {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
-                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                "Accept-Language": "en-US,en;q=0.9",
-                "Referer": "https://watchhentai.net/",
-            }
-            timeout = aiohttp.ClientTimeout(total=30, connect=10)
-            for page_url in page_urls:
-                try:
-                    async with aiohttp.ClientSession(timeout=timeout, headers=browser_headers) as session:
-                        async with session.get(page_url, allow_redirects=True) as response:
-                            if response.status >= 400:
-                                continue
-                            page_html = await response.text()
-                            for item in self._extract_download_links(page_html):
-                                source = self._collect_video_sources(
-                                    {"sources": [{"url": item["url"], "label": item["label"]}]},
-                                    trust_download_sources=True,
-                                )
-                                for candidate in source:
-                                    if not any(existing["url"] == candidate["url"] for existing in sources):
-                                        sources.append(candidate)
-                    if sources:
-                        break
-                except Exception as exc:
-                    direct_scrape_error = exc
-                    __import__("logging").getLogger("hanimenew").warning(
-                        "WatchHentai direct download scrape failed for %s: %s", slug, exc
-                    )
+        player = watch_data.get("player") if isinstance(watch_data.get("player"), dict) else {}
+        page_urls = [
+            str(player.get("downloadUrl") or ""),
+            str(download_data.get("downloadUrl") or ""),
+            str(watch_data.get("downloadUrl") or ""),
+            f"https://watchhentai.net/download/{encoded_slug}/",
+            f"https://watchhentai.net/videos/{encoded_slug}/",
+        ]
+        browser_headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Referer": "https://watchhentai.net/",
+        }
+        timeout = aiohttp.ClientTimeout(total=30, connect=10)
+        for page_url in dict.fromkeys(url for url in page_urls if url.startswith(("https://", "http://"))):
+            try:
+                async with aiohttp.ClientSession(timeout=timeout, headers=browser_headers) as session:
+                    async with session.get(page_url, allow_redirects=True) as response:
+                        if response.status >= 400:
+                            direct_scrape_error = f"download page HTTP {response.status}"
+                            continue
+                        page_html = await response.text()
+                        for item in self._extract_download_links(page_html):
+                            source = self._collect_video_sources(
+                                {"sources": [{"url": item["url"], "label": item["label"]}]},
+                                trust_download_sources=True,
+                            )
+                            for candidate in source:
+                                if not any(existing["url"] == candidate["url"] for existing in sources):
+                                    sources.append(candidate)
+            except Exception as exc:
+                direct_scrape_error = exc
+                __import__("logging").getLogger("hanimenew").warning(
+                    "WatchHentai direct download scrape failed for %s at %s: %s",
+                    slug, urlparse(page_url).path, exc
+                )
 
         if not sources:
             def keys(value: Any) -> str:
