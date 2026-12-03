@@ -554,45 +554,47 @@ class WatchHentaiProvider:
             )
 
         sources = self._collect_video_sources(watch_data)
+        LOG = __import__("logging").getLogger("hanimenew")
 
-        # The API returns player.originalSrc / alternateSrc even when its own
-        # scraper cannot extract player.sources. Fetch those exact iframe pages
-        # and parse their JWPlayer file/quality entries before treating the
-        # episode as unavailable.
-        player_scrape_errors = []
-        if not sources:
-            player = watch_data.get("player") if isinstance(watch_data.get("player"), dict) else {}
-            player_urls = [
-                value for value in (player.get("originalSrc"), player.get("alternateSrc"))
-                if isinstance(value, str) and value.startswith(("https://", "http://"))
-            ]
-            browser_headers = {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
-                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                "Accept-Language": "en-US,en;q=0.9",
-                "Referer": "https://watchhentai.net/",
-            }
-            timeout = aiohttp.ClientTimeout(total=25, connect=10)
-            # Do not stop at the first iframe: the primary player can expose
-            # a stale CDN URL while the alternate player still has a live mirror.
-            for player_url in dict.fromkeys(player_urls):
-                try:
-                    async with aiohttp.ClientSession(timeout=timeout, headers=browser_headers) as session:
-                        async with session.get(player_url, allow_redirects=True) as response:
-                            if response.status >= 400:
-                                player_scrape_errors.append(f"player HTTP {response.status}")
-                                continue
-                            player_html = await response.text()
-                    for item in self._extract_player_page_sources(player_html):
-                        candidate = self._collect_video_sources({"sources": [item]})
-                        for source in candidate:
-                            if not any(existing["url"] == source["url"] for existing in sources):
-                                sources.append(source)
-                except Exception as exc:
-                    player_scrape_errors.append(str(exc)[:180])
-                    __import__("logging").getLogger("hanimenew").warning(
-                        "WatchHentai iframe-player scrape failed for %s: %s", slug, exc
-                    )
+    # The API returns player.originalSrc / alternateSrc even when its own
+    # scraper cannot extract player.sources. Fetch those exact iframe pages
+    # and parse their JWPlayer file/quality entries before treating the
+    # episode as unavailable.
+    player_scrape_errors = []
+        player = watch_data.get("player") if isinstance(watch_data.get("player"), dict) else {}
+        player_urls = [
+            value for value in (player.get("originalSrc"), player.get("alternateSrc"))
+            if isinstance(value, str) and value.startswith(("https://", "http://"))
+        ]
+        browser_headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Referer": "https://watchhentai.net/",
+        }
+        timeout = aiohttp.ClientTimeout(total=25, connect=10)
+        # Always inspect both player URLs, even when the API supplied a stale
+        # candidate URL. A 404 URL is not evidence that the player list is complete.
+        # Do not stop at the first iframe: the primary player can expose
+        # a stale CDN URL while the alternate player still has a live mirror.
+        for player_url in dict.fromkeys(player_urls):
+            try:
+                async with aiohttp.ClientSession(timeout=timeout, headers=browser_headers) as session:
+                    async with session.get(player_url, allow_redirects=True) as response:
+                        if response.status >= 400:
+                            player_scrape_errors.append(f"player HTTP {response.status}")
+                            continue
+                        player_html = await response.text()
+                for item in self._extract_player_page_sources(player_html):
+                    candidate = self._collect_video_sources({"sources": [item]})
+                    for source in candidate:
+                        if not any(existing["url"] == source["url"] for existing in sources):
+                            sources.append(source)
+            except Exception as exc:
+                player_scrape_errors.append(str(exc)[:180])
+                __import__("logging").getLogger("hanimenew").warning(
+                    "WatchHentai iframe-player scrape failed for %s: %s", slug, exc
+                )
 
         # Always query /download, not only when /watch returns zero candidates.
         # Some API versions provide a misleading player.src landing page while
