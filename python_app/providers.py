@@ -245,6 +245,35 @@ class WatchHentaiProvider:
         mime = str(mime or "").lower()
         return mime.startswith("video/") or "mpegurl" in mime or (allow_extensionless and bool(parsed.netloc))
 
+    @staticmethod
+    def _extract_download_links(page_html: str) -> list[dict[str, str]]:
+        """Parse WatchHentai's actual download-button markup into CDN candidates."""
+        soup = BeautifulSoup(page_html, "lxml")
+        containers = soup.select("._4continuar")
+        if not containers:
+            containers = [soup]
+        found: dict[str, dict[str, str]] = {}
+        patterns = [
+            re.compile(r"""window\\.location\\.href\\s*=\\s*['"]([^'"]+)['"]""", re.I),
+            re.compile(r"""window\\.open\\(\\s*['"]([^'"]+)['"]""", re.I),
+            re.compile(r"""location\\.href\\s*=\\s*['"]([^'"]+)['"]""", re.I),
+        ]
+        for container in containers:
+            for button in container.select("button, a"):
+                label = button.get_text(" ", strip=True)
+                if "watch online" in label.lower() or "play-circle" in " ".join(button.get("class", [])):
+                    continue
+                raw = str(button.get("onclick") or button.get("href") or "")
+                for pattern in patterns:
+                    match = pattern.search(raw)
+                    if match:
+                        candidate = urljoin("https://watchhentai.net/", unescape(match.group(1)))
+                        parsed = urlparse(candidate)
+                        if parsed.scheme in ("https", "http") and parsed.netloc and not parsed.hostname.endswith("watchhentai.net"):
+                            found[candidate] = {"url": candidate, "label": label or "WatchHentai download"}
+                        break
+        return list(found.values())
+
     async def watch(self, slug: str) -> dict[str,Any]:
         if not re.fullmatch(r"[A-Za-z0-9-]+",slug):
             raise ProviderError("Invalid episode slug")
@@ -378,9 +407,38 @@ class WatchHentaiProvider:
                     "WatchHentai direct page fallback failed for %s: %s", slug, scrape_error
                 )
 
-        # 3. Last fallback: the documented download endpoint exposes quality
-        # buttons (often redirecting to a CDN). Downloader later verifies that
-        # each URL returns media rather than an HTML landing page.
+        # 3. The API response includes the canonical downloadUrl, but earlier
+        # versions of the API did not scrape its quality buttons. Fetch both its
+        # canonical URL and the documented API route, then parse the actual
+        # _4continuar button onclick targets (these point to external CDNs).
+        if not sources:
+            download_page_urls = []
+            if isinstance(player.get("downloadUrl"), str) and player.get("downloadUrl").startswith("https://"):
+                download_page_urls.append(player["downloadUrl"])
+            download_page_urls.append(f"https://watchhentai.net/download/{quote(slug, safe='')}/")
+            browser_headers = {
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Referer": "https://watchhentai.net/",
+            }
+            timeout = aiohttp.ClientTimeout(total=30, connect=10)
+            for download_page_url in dict.fromkeys(download_page_urls):
+                try:
+                    async with aiohttp.ClientSession(timeout=timeout, headers=browser_headers) as session:
+                        async with session.get(download_page_url, allow_redirects=True) as response:
+                            if response.status < 400:
+                                download_html = await response.text()
+                                for item in self._extract_download_links(download_html):
+                                    add(item["url"], item["label"], "video/mp4", allow_extensionless=True)
+                except Exception as page_error:
+                    __import__("logging").getLogger("hanimenew").warning(
+                        "WatchHentai download-page scrape failed for %s: %s", slug, page_error
+                    )
+                if sources:
+                    break
+
+        # 4. API download route; some API deployments already return parsed
+        # quality links. Prefer them when present, without hiding earlier errors.
         if not sources:
             try:
                 download_data = await self.get("/download/" + quote(slug, safe=""))
@@ -390,7 +448,7 @@ class WatchHentaiProvider:
                             item.get("type") or "video/mp4", allow_extensionless=True)
             except Exception as download_error:
                 __import__("logging").getLogger("hanimenew").warning(
-                    "WatchHentai download endpoint fallback failed for %s: %s", slug, download_error
+                    "WatchHentai download API fallback failed for %s: %s", slug, download_error
                 )
 
         if not sources:
