@@ -58,6 +58,22 @@ class HanimeHandshakeTests(unittest.TestCase):
         iframe = "https://watchhentai.net/jwplayer/?source=https%3A%2F%2Fcdn.example%2Fepisode.mp4"
         self.assertEqual(WatchHentaiProvider._unwrap_player_source(iframe), "https://cdn.example/episode.mp4")
 
+    def test_watchhentai_download_button_extraction(self):
+        html = """<div class="_4continuar">
+        <button onclick="window.location.href = 'https://xupload.org/download/S/video_720p.mp4'">
+        <i class="fas fa-download"></i> 720p</button>
+        <button onclick="window.location.href = 'https://watchhentai.net/watch'">
+        <i class="fas fa-play-circle"></i> WATCH ONLINE</button>
+        </div>"""
+        links = WatchHentaiProvider._extract_download_links(html)
+        self.assertEqual(len(links), 1)
+        self.assertEqual(links[0]["url"], "https://xupload.org/download/S/video_720p.mp4")
+
+    def test_watchhentai_media_extension_detection(self):
+        self.assertTrue(WatchHentaiProvider._is_probable_media("https://cdn.example/episode.mp4"))
+        self.assertTrue(WatchHentaiProvider._is_probable_media("https://cdn.example/playlist.m3u8"))
+        self.assertFalse(WatchHentaiProvider._is_probable_media("https://cdn.example/page.html"))
+
 class MongoDatabaseConfigTests(unittest.TestCase):
     def test_uri_without_database_uses_safe_default(self):
         db = Database("mongodb://127.0.0.1:27017")
