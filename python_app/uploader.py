@@ -20,13 +20,20 @@ class TelegramPublisher:
                 bot_username = bot_info.username or ""
             if not bot_username:
                 raise RuntimeError("Bot username could not be resolved.")
-            await self.user.add_chat_members(channel.id, bot_username)
+            # Telegram rejects inviting bots as ordinary channel members
+            # (channels.InviteToChannel raises 400 USER_BOT). Promote the bot
+            # directly; channels.EditAdmin adds it as an administrator in one step.
+            await self.user.promote_chat_member(
+                channel.id, bot_username,
+                can_post_messages=True,
+                can_edit_messages=True,
+                can_delete_messages=True,
+                can_invite_users=True,
+            )
             member = await self.user.get_chat_member(channel.id, bot_username)
             if member.status not in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER):
-                await self.user.promote_chat_member(
-                    channel.id, bot_username,
-                    can_post_messages=True, can_edit_messages=True,
-                    can_delete_messages=True, can_invite_users=True,
+                raise RuntimeError(
+                    f"Bot was not promoted to channel administrator (status: {member.status})."
                 )
             invite = await self.user.export_chat_invite_link(channel.id)
             return {"channel_id": str(channel.id), "invite_link": invite}
