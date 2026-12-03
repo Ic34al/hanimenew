@@ -184,8 +184,8 @@ def inspect_download_page(slug: str):
         print("DOWNLOAD_PAGE_DIAGNOSTIC_ERROR", str(exc)[:300])
 
 
-def probe_media(url: str, extra_headers: dict | None = None):
-    headers = {"Referer": "https://watchhentai.net/", **(extra_headers or {})}
+def probe_media(url: str, extra_headers: dict | None = None, referer: str = "https://watchhentai.net/"):
+    headers = {"Referer": referer, "Origin": "https://watchhentai.net", **(extra_headers or {})}
     status, response_headers, final_url, body = request(url, headers=headers, byte_range=True)
     ctype = (response_headers.get("Content-Type") or "").lower()
     final = urllib.parse.urlsplit(final_url)
@@ -243,15 +243,29 @@ async def live_python_provider_probe():
                 data = await asyncio.wait_for(wh.watch(slug), timeout=70)
                 sources = data.get("sources") or []
                 print(f"WH_PY_WATCH {slug} sources={len(sources)}")
+                raw_watch = get_json("/watch/" + urllib.parse.quote(slug, safe=""))
+                raw_player = raw_watch.get("player") if isinstance(raw_watch.get("player"), dict) else {}
+                referers = [
+                    "https://watchhentai.net/",
+                    str(raw_player.get("originalSrc") or ""),
+                    str(raw_player.get("alternateSrc") or ""),
+                    f"https://watchhentai.net/videos/{slug}/",
+                    f"https://watchhentai.net/download/{slug}/",
+                ]
+                referers = list(dict.fromkeys(x for x in referers if x.startswith("https://")))
                 for source in sources:
                     url = source.get("url") or source.get("src")
-                    try:
-                        ok, detail = probe_media(url)
-                    except Exception as exc:
-                        ok, detail = False, str(exc)
-                    print(f"WH_PY_MEDIA {'PASS' if ok else 'FAIL'} label={source.get('label')} url={safe_display(url)} detail={detail}")
-                    if ok:
-                        playable.append(("WatchHentai", slug, url))
+                    attempts = []
+                    for referer in referers:
+                        try:
+                            ok, detail = probe_media(url, source.get("headers"), referer=referer)
+                        except Exception as exc:
+                            ok, detail = False, str(exc)
+                        attempts.append((safe_display(referer), ok, detail))
+                        if ok:
+                            playable.append(("WatchHentai", slug, url))
+                            break
+                    print(f"WH_PY_MEDIA {'PASS' if any(x[1] for x in attempts) else 'FAIL'} label={source.get('label')} url={safe_display(url)} referer_attempts={attempts}")
             except Exception as exc:
                 print(f"WH_PY_WATCH_ERROR {slug}: {str(exc)[:350]}")
     except Exception as exc:
