@@ -92,6 +92,47 @@ def source_candidates(payload: dict, endpoint: str):
     return [(url, label) for url, label in found.items()]
 
 
+def player_page_candidates(url: str):
+    """Fetch the iframe URL returned by /watch and parse JWPlayer's actual file."""
+    status, headers, final_url, body = request(
+        url,
+        headers={
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Referer": "https://watchhentai.net/",
+        },
+    )
+    ctype = (headers.get("Content-Type") or "").lower()
+    if status >= 400:
+        print(f"PLAYER_PAGE_FAIL url={safe_display(final_url)} HTTP={status} type={ctype}")
+        return []
+    if "text/html" not in ctype and not body.lstrip().startswith((b"<", b"<!doctype")):
+        print(f"PLAYER_PAGE_NOT_HTML url={safe_display(final_url)} type={ctype}")
+        return []
+    html = body.decode("utf-8", "replace").replace("\\/", "/")
+    found = {}
+    jw = re.search(r"var\s+jw\s*=\s*(\{[\s\S]*?\})\s*(?:</script>|;)", html, re.I)
+    if jw:
+        file_match = re.search(r"""["']file["']\s*:\s*["']([^"']+)["']""", jw.group(1), re.I)
+        if file_match:
+            found[file_match.group(1)] = "JWPlayer file"
+    for block in re.findall(r"sources\s*:\s*\[([\s\S]*?)\]", html, re.I):
+        for entry in re.finditer(r"\{([\s\S]*?)\}", block):
+            body_text = entry.group(1)
+            file_match = re.search(r"""["']?(?:file|src)["']?\s*:\s*["']([^"']+)["']""", body_text, re.I)
+            if file_match:
+                label_match = re.search(r"""["']?label["']?\s*:\s*["']([^"']+)["']""", body_text, re.I)
+                found[file_match.group(1)] = label_match.group(1) if label_match else "JWPlayer quality"
+    for match in re.finditer(r"<script[^>]+type=['\"]application/ld\+json['\"][^>]*>([\s\S]*?)</script>", html, re.I):
+        try:
+            data = json.loads(match.group(1).strip())
+            if isinstance(data, dict) and data.get("contentUrl"):
+                found[str(data["contentUrl"])] = "player JSON-LD"
+        except Exception:
+            pass
+    print(f"PLAYER_PAGE_OK url={safe_display(final_url)} extracted_sources={len(found)}")
+    return list(found.items())
+
+
 def safe_display(url: str) -> str:
     parsed = urllib.parse.urlsplit(url)
     return f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
@@ -182,7 +223,20 @@ def main():
                 print(f"API_ERROR {path}: {exc}")
                 continue
             candidates = source_candidates(payload, endpoint)
-            print(f"API_OK {path} candidates={len(candidates)} keys={sorted(payload.keys())}")
+            player = payload.get("player") if isinstance(payload.get("player"), dict) else {}
+            print(f"API_OK {path} candidates={len(candidates)} keys={sorted(payload.keys())} player_keys={sorted(player.keys())}")
+            if endpoint == "watch":
+                for player_key in ("originalSrc", "alternateSrc"):
+                    player_url = player.get(player_key)
+                    if isinstance(player_url, str) and player_url.startswith(("https://", "http://")):
+                        try:
+                            candidates.extend(player_page_candidates(player_url))
+                        except Exception as exc:
+                            print(f"PLAYER_PAGE_ERROR {player_key}: {exc}")
+                episodes = payload.get("episodes") or []
+                matching = [ep for ep in episodes if isinstance(ep, dict) and episode_no(ep) == EPISODE_NUMBER]
+                if matching:
+                    print("WATCH_EPISODE_INDEX_MATCHES", matching[:3])
             for url, label in candidates:
                 try:
                     ok, detail = probe_media(url)
