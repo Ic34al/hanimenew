@@ -305,6 +305,40 @@ class HanimeFallbackCandidateAggregationTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(sources[1]["is_hls"])
         self.assertEqual(metadata["episode_label"], "Episode 3")
 
+    async def test_watchhentai_exact_slug_is_tried_when_search_api_raises(self):
+        class FakeWatchHentai:
+            async def search(self, query):
+                raise RuntimeError("search endpoint down")
+
+            async def series(self, slug):
+                raise AssertionError("series lookup should not be required")
+
+            async def watch(self, slug):
+                self.slug = slug
+                return {
+                    "title": "Kegareboshi",
+                    "sources": [{
+                        "url": "https://cdn.example/kegareboshi-episode-3.mp4",
+                        "label": "720p",
+                        "headers": {"Referer": "https://watchhentai.net/"},
+                    }],
+                }
+
+        class FakeHentaiHaven:
+            async def search(self, query):
+                return []
+
+        worker = object.__new__(HanimeNewWorker)
+        worker.wh = FakeWatchHentai()
+        worker.hh = FakeHentaiHaven()
+
+        result = await worker._alternate_hanime_sources("Kegareboshi 3")
+
+        self.assertIsNotNone(result)
+        sources, _ = result
+        self.assertEqual(worker.wh.slug, "kegareboshi-episode-3-id-01")
+        self.assertEqual(len(sources), 1)
+
     async def test_hanime_403_is_deferred_to_unified_provider_fallback(self):
         from python_app.providers import ProviderError
 
