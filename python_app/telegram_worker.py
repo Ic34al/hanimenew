@@ -123,7 +123,13 @@ class HanimeNewWorker:
         if provider == "watchhentai":
             data = await self.wh.watch(slug)
             sources = data.get("sources") or []
-            normalized = [{"url": x.get("url") or x.get("src"), "label": x.get("label") or "WatchHentai", "headers": {"Referer": "https://watchhentai.net/"}} for x in sources]
+            normalized = [{
+                "url": x.get("url") or x.get("src"),
+                "label": x.get("label") or "WatchHentai",
+                "headers": x.get("headers") or {"Referer": "https://watchhentai.net/"},
+                "type": x.get("type") or "",
+                "is_hls": bool(x.get("is_hls")),
+            } for x in sources]
             fallback = {"title": data.get("seriesTitle") or data.get("title") or slug,
                         "synopsis": data.get("synopsis") or "", "poster": data.get("seriesPoster") or data.get("thumbnail") or "",
                         "genres": data.get("genres") or []}
@@ -351,6 +357,7 @@ class HanimeNewWorker:
                                 raw = await download_video(
                                     source["url"], str(workdir / "alternate-download"),
                                     headers=source.get("headers"),
+                                    force_hls=bool(source.get("is_hls")),
                                 )
                                 final_video = await self.ffmpeg.remux_or_encode(
                                     raw, workdir, quality=os.getenv("HANIME_QUALITY", "720")
