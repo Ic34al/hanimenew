@@ -249,12 +249,12 @@ class HanimeNewWorker:
         return {"title": str(fallback["title"]), "fallback": fallback, "sources": normalized}
 
     async def _alternate_hanime_sources(self, title: str) -> tuple[list[dict], dict] | None:
-        """Find the same numbered episode on another provider.
+        """Collect exact same-episode candidates from every alternate provider.
 
-        First use the provider's indexed series/episode mapping. If its search
-        parser returns no result, try WatchHentai's documented episode slug
-        convention derived from the exact Hanime title. A guessed URL is only
-        accepted when the API returns at least one direct media candidate.
+        Do not stop after WatchHentai merely because its API returned a URL:
+        external CDNs can return an HTML landing page at download time. The
+        uploader must get WatchHentai and HentaiHaven candidates and try them
+        sequentially until an actual media file is downloaded.
         """
         parsed = split_series_episode_title(title)
         if not parsed:
@@ -265,6 +265,10 @@ class HanimeNewWorker:
             ("WatchHentai", self.wh.search, self.wh.series, self.wh.watch),
             ("HentaiHaven", self.hh.search, self.hh.series, None),
         )
+        all_sources: list[dict] = []
+        fallback_meta: dict | None = None
+        seen_urls: set[str] = set()
+
         for provider_name, search_fn, series_fn, watch_fn in providers:
             try:
                 matches = await search_fn(series_title)
@@ -274,6 +278,7 @@ class HanimeNewWorker:
                     reverse=True,
                 )
                 episode_candidates: list[tuple[str, dict | None, dict | None]] = []
+
                 if ranked and normalized_title_score(
                     series_title, str(ranked[0].get("title") or "")
                 ) >= 0.90:
@@ -283,53 +288,49 @@ class HanimeNewWorker:
                          if int(row.get("number") or 0) == episode_number),
                         None,
                     )
-                    if episode and episode.get("slug"):
-                        episode_candidates.append((str(episode["slug"]), series, episode))
+                    if episode and (episode.get("slug") or episode.get("id")):
+                        episode_candidates.append((str(episode.get("slug") or episode.get("id")),
+                                                   series, episode))
 
-                # WatchHentai's documented episode slugs use
-                # <series>-episode-<number>-id-01. Search can miss a series
-                # when the upstream site's HTML changes, so try that exact
-                # convention rather than silently skipping WatchHentai.
-                if provider_name == "WatchHentai" and not episode_candidates:
-                    series_slug = re.sub(
-                        r"[^a-z0-9]+", "-", series_title.casefold()
-                    ).strip("-")
-                    if series_slug:
-                        episode_candidates.append((
-                            f"{series_slug}-episode-{episode_number}-id-01",
-                            None,
-                        ))
+                # Always retain the documented WatchHentai episode convention
+                # as a second candidate, even if the search index found a row.
+                if provider_name == "WatchHentai":
+                    series_slug = re.sub(r"[^a-z0-9]+", "-", series_title.casefold()).strip("-")
+                    guessed_slug = f"{series_slug}-episode-{episode_number}-id-01"
+                    if series_slug and not any(row[0] == guessed_slug for row in episode_candidates):
+                        episode_candidates.append((guessed_slug, None, None))
 
                 for episode_slug, series, episode in episode_candidates:
                     if provider_name == "WatchHentai":
                         data = await watch_fn(episode_slug)
                     else:
-                        episode_id = episode_slug
+                        episode_id = str((episode or {}).get("id") or episode_slug)
                         data = await self.hh.sources(episode_id)
 
-                    sources = []
+                    candidate_sources = []
                     for item in data.get("sources") or []:
                         if not isinstance(item, dict):
                             continue
                         url = item.get("url") or item.get("src")
                         if not isinstance(url, str) or urlparse(url).scheme not in ("https", "http"):
                             continue
-                        sources.append({
+                        if url in seen_urls:
+                            continue
+                        candidate_sources.append({
                             "url": url,
-                            "label": item.get("label") or provider_name,
+                            "label": f"{provider_name} · {item.get('label') or 'source'}",
                             "headers": item.get("headers") or {
                                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
                                 "Referer": "https://watchhentai.net/" if provider_name == "WatchHentai" else "https://hentaihaven.xxx/",
                                 **({"Origin": "https://watchhentai.net"} if provider_name == "WatchHentai" else {}),
                             },
                             "type": item.get("type") or "",
-                            "is_hls": bool(item.get("is_hls")),
+                            "is_hls": bool(item.get("is_hls")) or str(item.get("url") or item.get("src") or "").lower().split("?", 1)[0].endswith((".m3u8", ".m3u")),
                         })
-                    if not sources:
-                        LOG.info(
-                            "%s episode candidate returned no media sources: series=%s episode=%s slug=%s",
-                            provider_name, series_title, episode_number, episode_slug,
-                        )
+
+                    if not candidate_sources:
+                        LOG.info("%s episode candidate returned no media sources: provider=%s slug=%s",
+                                 provider_name, series_title, episode_slug)
                         continue
 
                     resolved_title = str(
@@ -345,24 +346,35 @@ class HanimeNewWorker:
                         )
                         continue
 
+                    for source in candidate_sources:
+                        seen_urls.add(source["url"])
+                        all_sources.append(source)
+
+                    if fallback_meta is None:
+                        fallback_meta = {
+                            "title": resolved_title,
+                            "synopsis": (series or {}).get("synopsis") or data.get("synopsis") or "",
+                            "poster": (series or {}).get("poster") or data.get("poster") or data.get("seriesPoster") or data.get("thumbnail") or "",
+                            "genres": (series or {}).get("genres") or data.get("genres") or [],
+                            "episode_label": f"Episode {episode_number}",
+                        }
                     LOG.warning(
-                        "Using exact alternate provider episode: provider=%s series=%s episode=%s slug=%s sources=%s",
-                        provider_name, series_title, episode_number, episode_slug, len(sources),
+                        "Collected exact alternate episode candidates: provider=%s series=%s episode=%s slug=%s sources=%s",
+                        provider_name, series_title, episode_number, episode_slug, len(candidate_sources),
                     )
-                    fallback = {
-                        "title": resolved_title,
-                        "synopsis": (series or {}).get("synopsis") or data.get("synopsis") or "",
-                        "poster": (series or {}).get("poster") or data.get("poster") or data.get("seriesPoster") or data.get("thumbnail") or "",
-                        "genres": (series or {}).get("genres") or data.get("genres") or [],
-                        "episode_label": f"Episode {episode_number}",
-                    }
-                    return sources, fallback
             except Exception as exc:
                 LOG.warning(
                     "%s exact-episode fallback failed for %s episode %s: %s",
                     provider_name, series_title, episode_number, exc,
                 )
-        return None
+
+        if not all_sources:
+            return None
+        return all_sources, fallback_meta or {
+            "title": series_title,
+            "episode_label": f"Episode {episode_number}",
+            "genres": [],
+        }
 
     async def upload_episode(self, key: str, requested_by: int, force: bool = False, auto_create: bool = False, series_hint: str | None = None):
         async with self._active:
