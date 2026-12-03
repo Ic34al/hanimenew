@@ -254,9 +254,8 @@ class WatchHentaiProvider:
             containers = [soup]
         found: dict[str, dict[str, str]] = {}
         patterns = [
-            re.compile(r"""window\\.location\\.href\\s*=\\s*['"]([^'"]+)['"]""", re.I),
-            re.compile(r"""window\\.open\\(\\s*['"]([^'"]+)['"]""", re.I),
-            re.compile(r"""location\\.href\\s*=\\s*['"]([^'"]+)['"]""", re.I),
+            re.compile(r"""(?:window[.])?location[.]href\\s*=\\s*['"]([^'"]+)['"]""", re.I),
+            re.compile(r"""window[.]open[(]\\s*['"]([^'"]+)['"]""", re.I),
         ]
         for container in containers:
             for button in container.select("button, a"):
