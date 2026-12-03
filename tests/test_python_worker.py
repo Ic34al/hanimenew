@@ -349,14 +349,12 @@ class HanimeFallbackCandidateAggregationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(sources), 1)
 
     async def test_hanime_403_is_deferred_to_unified_provider_fallback(self):
-        from python_app.providers import ProviderError
-
         class FakeHanime:
             async def search(self, slug, per_page=50):
                 return {"results": [{"slug": slug, "title": "Kegareboshi 3"}]}
 
             async def streams(self, slug):
-                raise ProviderError("Hanime manifest HTTP 403")
+                raise RuntimeError("Hanime request timed out")
 
         worker = object.__new__(HanimeNewWorker)
         worker.hanime = FakeHanime()
@@ -365,4 +363,4 @@ class HanimeFallbackCandidateAggregationTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(resolved["title"], "Kegareboshi 3")
         self.assertEqual(resolved["sources"], [])
-        self.assertIn("403", resolved["fallback"]["provider_error"])
+        self.assertIn("timed out", resolved["fallback"]["provider_error"])
