@@ -25,6 +25,31 @@ LOG = logging.getLogger("hanimenew")
 KEY_RE = re.compile(r"^(watchhentai|hanime):([A-Za-z0-9._-]+)$|^(hh):([A-Za-z0-9_+/=-]+|[A-Za-z0-9_-]+/[A-Za-z0-9_-]+)$")
 
 
+
+def split_series_episode_title(title: str) -> tuple[str, int] | None:
+    """Extract a clear trailing episode number without guessing from a random slug."""
+    value = str(title or "").strip()
+    match = re.search(r"(?:episode|ep)?[\\s._-]*#?\\s*(\\d{1,3})\\s*$", value, re.I)
+    if not match:
+        return None
+    series = value[:match.start()].strip(" -_:.#")
+    if len(series) < 2:
+        return None
+    return series, int(match.group(1))
+
+
+def normalized_title_score(left: str, right: str) -> float:
+    import difflib
+    normalize = lambda value: re.sub(r"[^a-z0-9]+", " ", str(value or "").casefold()).strip()
+    a, b = normalize(left), normalize(right)
+    if not a or not b:
+        return 0.0
+    if a == b:
+        return 1.0
+    if a in b or b in a:
+        return 0.94
+    return difflib.SequenceMatcher(None, a, b).ratio()
+
 class HanimeNewWorker:
     def __init__(self, settings: Settings):
         self.settings = settings
@@ -212,6 +237,75 @@ class HanimeNewWorker:
             raise ProviderError("Provider returned no usable video streams.")
         return {"title": str(fallback["title"]), "fallback": fallback, "sources": normalized}
 
+    async def _alternate_hanime_sources(self, title: str) -> tuple[list[dict], dict] | None:
+        """Find the same numbered episode on another configured provider.
+
+        This is a strict same-series + same-episode fallback. It never selects
+        the first search result or a merely similar episode.
+        """
+        parsed = split_series_episode_title(title)
+        if not parsed:
+            LOG.warning("No reliable episode number in Hanime title; alternate-provider fallback skipped: %s", title)
+            return None
+        series_title, episode_number = parsed
+        providers = (
+            ("WatchHentai", self.wh.search, self.wh.series, self.wh.watch),
+            ("HentaiHaven", self.hh.search, self.hh.series, None),
+        )
+        for provider_name, search_fn, series_fn, watch_fn in providers:
+            try:
+                matches = await search_fn(series_title)
+                ranked = sorted(
+                    matches or [],
+                    key=lambda row: normalized_title_score(series_title, str(row.get("title") or "")),
+                    reverse=True,
+                )
+                if not ranked or normalized_title_score(series_title, str(ranked[0].get("title") or "")) < 0.92:
+                    LOG.info("%s had no confident series match for %s", provider_name, series_title)
+                    continue
+                series = await series_fn(str(ranked[0].get("slug") or ""))
+                episode = next(
+                    (row for row in series.get("episodes") or []
+                     if int(row.get("number") or 0) == episode_number),
+                    None,
+                )
+                if not episode:
+                    LOG.info("%s has no episode %s for %s", provider_name, episode_number, series_title)
+                    continue
+                if provider_name == "WatchHentai":
+                    data = await watch_fn(str(episode.get("slug") or ""))
+                else:
+                    import base64
+                    episode_id = str(episode.get("id") or episode.get("slug") or "")
+                    data = await self.hh.sources(episode_id)
+                sources = []
+                for item in data.get("sources") or []:
+                    url = item.get("url") or item.get("src")
+                    if not isinstance(url, str) or urlparse(url).scheme not in ("https", "http"):
+                        continue
+                    sources.append({
+                        "url": url,
+                        "label": item.get("label") or provider_name,
+                        "headers": item.get("headers") or {"Referer": "https://watchhentai.net/" if provider_name == "WatchHentai" else "https://hentaihaven.xxx/"},
+                    })
+                if sources:
+                    LOG.warning(
+                        "Using exact alternate provider episode: provider=%s series=%s episode=%s",
+                        provider_name, series_title, episode_number,
+                    )
+                    fallback = {
+                        "title": series.get("title") or series_title,
+                        "synopsis": series.get("synopsis") or data.get("synopsis") or "",
+                        "poster": series.get("poster") or data.get("poster") or data.get("seriesPoster") or data.get("thumbnail") or "",
+                        "genres": series.get("genres") or data.get("genres") or [],
+                        "episode_label": f"Episode {episode_number}",
+                    }
+                    return sources, fallback
+            except Exception as exc:
+                LOG.warning("%s exact-episode fallback failed for %s episode %s: %s",
+                            provider_name, series_title, episode_number, exc)
+        return None
+
     async def upload_episode(self, key: str, requested_by: int, force: bool = False, auto_create: bool = False, series_hint: str | None = None):
         async with self._active:
             mapping = await self.db.get_mapping(key)
@@ -229,6 +323,62 @@ class HanimeNewWorker:
                         await self.db.save_mapping(key, destination, invite_link=invite_link)
                     except Exception:
                         LOG.warning("Could not refresh invite link for existing destination %s", destination)
+                source_error = None
+                final_video = None
+                for source in resolved["sources"]:
+                    try:
+                        raw = await download_video(source["url"], str(workdir / "download"), headers=source.get("headers"))
+                        final_video = await self.ffmpeg.remux_or_encode(raw, workdir, quality=os.getenv("HANIME_QUALITY", "720"))
+                        source_error = None
+                        break
+                    except Exception as exc:
+                        source_error = exc
+                        LOG.warning("Source %s failed; trying next provider stream: %s", source.get("label"), exc)
+                if final_video is None and key.startswith("hanime:"):
+                    alternate = await self._alternate_hanime_sources(resolved["title"])
+                    if alternate:
+                        alternate_sources, alternate_fallback = alternate
+                        for source in alternate_sources:
+                            try:
+                                raw = await download_video(
+                                    source["url"], str(workdir / "alternate-download"),
+                                    headers=source.get("headers"),
+                                )
+                                final_video = await self.ffmpeg.remux_or_encode(
+                                    raw, workdir, quality=os.getenv("HANIME_QUALITY", "720")
+                                )
+                                resolved["fallback"].update(alternate_fallback)
+                                meta = await self._metadata(
+                                    str(alternate_fallback.get("title") or resolved["title"]),
+                                    {**resolved["fallback"], **alternate_fallback},
+                                )
+                                source_error = None
+                                break
+                            except Exception as exc:
+                                source_error = exc
+                                LOG.warning("Alternate source %s failed: %s", source.get("label"), exc)
+                if final_video is None and key.startswith("hanime:"):
+                    # Last-resort extractor attempt for transient manifest failures.
+                    try:
+                        raw = await download_hanime_video(
+                            key.split(":", 1)[1],
+                            str(workdir / "hanime-extractor"),
+                            quality=os.getenv("HANIME_QUALITY", "720"),
+                        )
+                        final_video = await self.ffmpeg.remux_or_encode(
+                            raw, workdir, quality=os.getenv("HANIME_QUALITY", "720")
+                        )
+                        source_error = None
+                        LOG.info("Hanime yt-dlp fallback completed for %s", key)
+                    except Exception as exc:
+                        source_error = exc
+                        LOG.exception("Hanime yt-dlp fallback failed for %s", key)
+                if final_video is None:
+                    raise RuntimeError(
+                        "No downloadable stream was available. Hanime may be rejecting this server "
+                        "with HTTP 403; exact WatchHentai/HentaiHaven alternatives were also unavailable. "
+                        f"Last provider error: {source_error}"
+                    )
                 if not destination:
                     if not self.user:
                         raise RuntimeError("No channel is mapped. Set TELEGRAM_USER_SESSION so the user session can create the destination channel.")
@@ -259,36 +409,6 @@ class HanimeNewWorker:
                         except Exception:
                             LOG.exception("Could not pre-map all HentaiHaven series episodes")
                     await self.db.log(key, "dedicated_channel_created", {"channelId": destination})
-                source_error = None
-                final_video = None
-                for source in resolved["sources"]:
-                    try:
-                        raw = await download_video(source["url"], str(workdir / "download"), headers=source.get("headers"))
-                        final_video = await self.ffmpeg.remux_or_encode(raw, workdir, quality=os.getenv("HANIME_QUALITY", "720"))
-                        source_error = None
-                        break
-                    except Exception as exc:
-                        source_error = exc
-                        LOG.warning("Source %s failed; trying next provider stream: %s", source.get("label"), exc)
-                if final_video is None and key.startswith("hanime:"):
-                    # Manifest URLs can return encrypted/anti-bot HTML to a plain
-                    # HTTP downloader. Use the site's maintained yt-dlp extractor.
-                    try:
-                        raw = await download_hanime_video(
-                            key.split(":", 1)[1],
-                            str(workdir / "hanime-extractor"),
-                            quality=os.getenv("HANIME_QUALITY", "720"),
-                        )
-                        final_video = await self.ffmpeg.remux_or_encode(
-                            raw, workdir, quality=os.getenv("HANIME_QUALITY", "720")
-                        )
-                        source_error = None
-                        LOG.info("Hanime yt-dlp fallback completed for %s", key)
-                    except Exception as exc:
-                        source_error = exc
-                        LOG.exception("Hanime yt-dlp fallback failed for %s", key)
-                if final_video is None:
-                    raise RuntimeError(f"All provider streams and fallback download failed: {source_error}")
                 poster = meta.get("poster") or meta.get("thumbnail") or resolved["fallback"].get("poster")
                 episode = str(resolved.get("fallback", {}).get("episode_label") or key.split(":", 1)[1])
                 card = await make_episode_card(
