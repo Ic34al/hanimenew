@@ -175,7 +175,7 @@ def inspect_download_page(slug: str):
                 str(node.get("data-href") or ""),
             ]
             searchable = " ".join([label, *attrs]).casefold()
-            if "download" not in searchable and not re.search(r"\\b\\d{3,4}p\\b", searchable):
+            if "download" not in searchable and not re.search(r"\b\d{3,4}p\b", searchable):
                 continue
             target = next((value for value in attrs if value.startswith(("https://", "http://", "/"))), "")
             controls.append((label[:80], safe_display(urllib.parse.urljoin(final_url, target)) if target else ""))
