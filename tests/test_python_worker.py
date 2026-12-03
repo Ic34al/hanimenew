@@ -85,6 +85,16 @@ class HanimeHandshakeTests(unittest.TestCase):
             },
         )
 
+    def test_watchhentai_fallback_page_ignores_social_and_navigation_links(self):
+        html = """<nav><a href="https://x.com/intent/post">Share</a></nav>
+        <a href="https://watchhentai.net/series/example">Series</a>
+        <a href="https://cdn.example/episode-720p.mp4">Download 720p</a>"""
+        links = WatchHentaiProvider._extract_download_links(html)
+        self.assertEqual(
+            [item["url"] for item in links],
+            ["https://cdn.example/episode-720p.mp4"],
+        )
+
     def test_watchhentai_media_extension_detection(self):
         self.assertTrue(WatchHentaiProvider._is_probable_media("https://cdn.example/episode.mp4"))
         self.assertTrue(WatchHentaiProvider._is_probable_media("https://cdn.example/playlist.m3u8"))
