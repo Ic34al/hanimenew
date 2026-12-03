@@ -152,10 +152,21 @@ class HanimeProvider:
                     continue
                 if kind == "premium_alert":
                     continue
+                mime_type = str(stream.get("mime_type") or stream.get("mimeType") or "").lower()
+                extension = str(stream.get("extension") or "").lower().lstrip(".")
+                is_hls = (
+                    extension in {"m3u8", "m3u"}
+                    or "mpegurl" in mime_type
+                    or "mpegurl" in kind
+                    or kind in {"hls", "m3u8"}
+                )
                 found[src] = {
                     "url": src,
                     "label": f"{stream.get('height') or ''}p".strip("p") or str(kind or "Hanime stream"),
                     "height": stream.get("height"),
+                    "extension": extension,
+                    "mime_type": mime_type,
+                    "is_hls": is_hls,
                     "headers": {"User-Agent": headers["User-Agent"], "Referer": headers["Referer"]},
                 }
         streams = sorted(found.values(), key=lambda item: int(item.get("height") or 0), reverse=True)
