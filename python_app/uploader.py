@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from pyrogram import Client
 from pyrogram.enums import ChatMemberStatus
+from pyrogram.types import ChatPrivileges
 
 
 class TelegramPublisher:
@@ -23,18 +24,31 @@ class TelegramPublisher:
             # Telegram rejects inviting bots as ordinary channel members
             # (channels.InviteToChannel raises 400 USER_BOT). Promote the bot
             # directly; channels.EditAdmin adds it as an administrator in one step.
-            await self.user.promote_chat_member(
-                channel.id, bot_username,
+            # Pyrofork's promote_chat_member API accepts a ChatPrivileges
+            # object; passing can_post_messages as a direct keyword raises
+            # TypeError and leaves a newly-created channel unusable.
+            privileges = ChatPrivileges(
                 can_post_messages=True,
                 can_edit_messages=True,
                 can_delete_messages=True,
                 can_invite_users=True,
             )
+            promoted = await self.user.promote_chat_member(
+                channel.id, bot_username, privileges=privileges
+            )
+            if promoted is False:
+                raise RuntimeError("Telegram did not confirm bot administrator promotion.")
             member = await self.user.get_chat_member(channel.id, bot_username)
             if member.status not in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER):
                 raise RuntimeError(
                     f"Bot was not promoted to channel administrator (status: {member.status})."
                 )
+            if member.status != ChatMemberStatus.OWNER:
+                actual = getattr(member, "privileges", None)
+                if not actual or not getattr(actual, "can_post_messages", False):
+                    raise RuntimeError(
+                        "Bot is an administrator but does not have permission to post channel messages."
+                    )
             invite = await self.user.export_chat_invite_link(channel.id)
             return {"channel_id": str(channel.id), "invite_link": invite}
         except Exception as exc:
