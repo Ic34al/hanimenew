@@ -241,3 +241,85 @@ class WatchHentaiHanimeFallbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(sources[0]["is_hls"])
         self.assertEqual(sources[0]["type"], "application/vnd.apple.mpegurl")
         self.assertEqual(metadata["episode_label"], "Episode 3")
+
+
+class HanimeFallbackCandidateAggregationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_watchhentai_and_hentaihaven_candidates_are_both_collected(self):
+        class FakeWatchHentai:
+            async def search(self, query):
+                return [{"title": "Kegareboshi", "slug": "kegareboshi"}]
+
+            async def series(self, slug):
+                return {
+                    "title": "Kegareboshi",
+                    "episodes": [{"number": 3, "slug": "kegareboshi-episode-3-id-01"}],
+                }
+
+            async def watch(self, slug):
+                return {
+                    "title": "Kegareboshi",
+                    "sources": [{
+                        "url": "https://cdn.example/watchhentai-landing",
+                        "label": "WatchHentai page",
+                        "headers": {"Referer": "https://watchhentai.net/"},
+                    }],
+                }
+
+        class FakeHentaiHaven:
+            called = False
+
+            async def search(self, query):
+                return [{"title": "Kegareboshi", "slug": "kegareboshi"}]
+
+            async def series(self, slug):
+                return {
+                    "title": "Kegareboshi",
+                    "episodes": [{"number": 3, "slug": "episode-3", "id": "encoded-episode-3"}],
+                }
+
+            async def sources(self, episode_id):
+                self.called = True
+                self.episode_id = episode_id
+                return {
+                    "sources": [{
+                        "url": "https://cdn.example/kegareboshi-episode-3.m3u8",
+                        "label": "720p",
+                        "headers": {"Referer": "https://hentaihaven.xxx/"},
+                        "type": "application/vnd.apple.mpegurl",
+                        "is_hls": True,
+                    }],
+                }
+
+        worker = object.__new__(HanimeNewWorker)
+        worker.wh = FakeWatchHentai()
+        worker.hh = FakeHentaiHaven()
+
+        result = await worker._alternate_hanime_sources("Kegareboshi 3")
+
+        self.assertIsNotNone(result)
+        sources, metadata = result
+        self.assertEqual(len(sources), 2)
+        self.assertTrue(worker.hh.called)
+        self.assertEqual(worker.hh.episode_id, "encoded-episode-3")
+        self.assertEqual(sources[1]["label"], "HentaiHaven · 720p")
+        self.assertTrue(sources[1]["is_hls"])
+        self.assertEqual(metadata["episode_label"], "Episode 3")
+
+    async def test_hanime_403_is_deferred_to_unified_provider_fallback(self):
+        from python_app.providers import ProviderError
+
+        class FakeHanime:
+            async def search(self, slug, per_page=50):
+                return {"results": [{"slug": slug, "title": "Kegareboshi 3"}]}
+
+            async def streams(self, slug):
+                raise ProviderError("Hanime manifest HTTP 403")
+
+        worker = object.__new__(HanimeNewWorker)
+        worker.hanime = FakeHanime()
+
+        resolved = await worker._resolve("hanime:kegareboshi-3")
+
+        self.assertEqual(resolved["title"], "Kegareboshi 3")
+        self.assertEqual(resolved["sources"], [])
+        self.assertIn("403", resolved["fallback"]["provider_error"])
