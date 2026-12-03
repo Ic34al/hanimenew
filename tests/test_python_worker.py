@@ -209,6 +209,9 @@ class WatchHentaiHanimeFallbackTests(unittest.IsolatedAsyncioTestCase):
             async def search(self, query):
                 return []
 
+            async def series(self, slug):
+                raise AssertionError("series lookup should not be required when search returns no match")
+
             async def watch(self, slug):
                 self.requested.append(slug)
                 return {
@@ -225,6 +228,9 @@ class WatchHentaiHanimeFallbackTests(unittest.IsolatedAsyncioTestCase):
         class FakeHentaiHaven:
             async def search(self, query):
                 return []
+
+            async def series(self, slug):
+                raise AssertionError("series lookup should not be required when search returns no match")
 
         worker = object.__new__(HanimeNewWorker)
         worker.wh = FakeWatchHentai()
@@ -327,6 +333,9 @@ class HanimeFallbackCandidateAggregationTests(unittest.IsolatedAsyncioTestCase):
         class FakeHentaiHaven:
             async def search(self, query):
                 return []
+
+            async def series(self, slug):
+                raise AssertionError("HentaiHaven series lookup should not be required when search returns no match")
 
         worker = object.__new__(HanimeNewWorker)
         worker.wh = FakeWatchHentai()
