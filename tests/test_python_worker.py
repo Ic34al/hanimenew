@@ -3,7 +3,7 @@ from __future__ import annotations
 import base64
 import unittest
 
-from python_app.telegram_worker import KEY_RE
+from python_app.telegram_worker import KEY_RE, split_series_episode_title, normalized_title_score
 from python_app.database import Database
 from python_app.providers import HanimeProvider, WatchHentaiProvider
 from python_app.media import hanime_format_selector
@@ -97,3 +97,20 @@ class HanimeDownloaderFormatTests(unittest.TestCase):
 
     def test_invalid_quality_uses_720_default(self):
         self.assertEqual(hanime_format_selector("auto"), "720p/480p/360p/best")
+
+
+class HanimeAlternateProviderMatchTests(unittest.TestCase):
+    def test_split_plain_trailing_episode_number(self):
+        self.assertEqual(split_series_episode_title("Kegareboshi 3"), ("Kegareboshi", 3))
+
+    def test_split_episode_word_suffix(self):
+        self.assertEqual(split_series_episode_title("Kegareboshi Episode 3"), ("Kegareboshi", 3))
+
+    def test_reject_title_without_clear_episode(self):
+        self.assertIsNone(split_series_episode_title("Kegareboshi OVA"))
+
+    def test_exact_series_match(self):
+        self.assertEqual(normalized_title_score("Kegareboshi", "Kegareboshi"), 1.0)
+
+    def test_unrelated_series_is_not_accepted(self):
+        self.assertLess(normalized_title_score("Kegareboshi", "Completely Different Show"), 0.92)
