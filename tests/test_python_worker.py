@@ -5,7 +5,7 @@ import unittest
 
 from python_app.telegram_worker import KEY_RE
 from python_app.database import Database
-from python_app.providers import HanimeProvider
+from python_app.providers import HanimeProvider, WatchHentaiProvider
 import hashlib
 
 
@@ -42,6 +42,21 @@ class HanimeHandshakeTests(unittest.TestCase):
         self.assertEqual(streams[0]["url"], "https://hanime.tv/hls/sample/token")
         self.assertEqual(streams[0]["height"], 720)
 
+
+    def test_watchhentai_player_iframe_source_unwrap(self):
+        import urllib.parse
+        direct = "https://hstorage.example/files/episode-03.mp4?token=abc"
+        iframe = "https://watchhentai.net/jwplayer/?source=" + urllib.parse.quote(direct, safe="") + "&id=123&type=mp4"
+        self.assertEqual(WatchHentaiProvider._unwrap_player_source(iframe), direct)
+
+    def test_watchhentai_direct_cdn_source_is_kept(self):
+        direct = "https://cdn.example/stream/episode"
+        self.assertEqual(WatchHentaiProvider._unwrap_player_source(direct), direct)
+        self.assertTrue(WatchHentaiProvider._is_probable_media(direct, "video/mp4", True))
+
+    def test_watchhentai_rejects_player_page_as_direct_media(self):
+        iframe = "https://watchhentai.net/jwplayer/?source=https%3A%2F%2Fcdn.example%2Fepisode.mp4"
+        self.assertEqual(WatchHentaiProvider._unwrap_player_source(iframe), "https://cdn.example/episode.mp4")
 
 class MongoDatabaseConfigTests(unittest.TestCase):
     def test_uri_without_database_uses_safe_default(self):
