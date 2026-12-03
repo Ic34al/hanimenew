@@ -336,16 +336,16 @@ class WatchHentaiProvider:
                                             if player_response.status < 400:
                                                 player_html = await player_response.text()
                                                 player_soup = BeautifulSoup(player_html, "lxml")
-                                                script_text = "\\n".join(
+                                                script_text = " ".join(
                                                     script.get_text(" ", strip=True)
                                                     for script in player_soup.find_all("script")
                                                 )
                                                 jw = re.search(
-                                                    r"var\\s+jw\\s*=\\s*(\\{[\\s\\S]*?\\})\\s*(?:</script>|;)",
+                                                    r"var\s+jw\s*=\s*(\{[\s\S]*?\})\s*(?:</script>|;)",
                                                     player_html, re.I,
                                                 )
                                                 if jw:
-                                                    file_match = re.search(r'"file"\\s*:\\s*"([^"]+)"', jw.group(1), re.I)
+                                                    file_match = re.search(r'"file"\s*:\s*"([^"]+)"', jw.group(1), re.I)
                                                     if file_match:
                                                         add(unescape(file_match.group(1)).replace(chr(92) + "/", "/"),
                                                             "WatchHentai JWPlayer file", "video/mp4", allow_extensionless=True)
@@ -358,20 +358,17 @@ class WatchHentaiProvider:
                                                         pass
                                                 if not sources:
                                                     sources_block = re.search(
-                                                        r"sources\\s*:\\s*\\[([\\s\\S]*?)\\]",
+                                                        r"sources\s*:\s*\[([\s\S]*?)\]",
                                                         script_text or player_html, re.I,
                                                     )
                                                     if sources_block:
-                                                        for file_match in re.finditer(r'"file"\\s*:\\s*"([^"]+)"', sources_block.group(1), re.I):
+                                                        for file_match in re.finditer(r'"file"\s*:\s*"([^"]+)"', sources_block.group(1), re.I):
                                                             add(unescape(file_match.group(1)).replace(chr(92) + "/", "/"),
                                                                 "WatchHentai quality source", "video/mp4", allow_extensionless=True)
                                     except Exception as player_error:
                                         __import__("logging").getLogger("hanimenew").warning(
                                             "WatchHentai embedded player fallback failed for %s: %s", slug, player_error
                                         )
-                                    except Exception as player_error:
-                                        LOG = __import__("logging").getLogger("hanimenew")
-                                        LOG.warning("WatchHentai embedded player fallback failed for %s: %s", slug, player_error)
                         else:
                             __import__("logging").getLogger("hanimenew").warning(
                                 "WatchHentai watch page returned HTTP %s for %s", response.status, slug
