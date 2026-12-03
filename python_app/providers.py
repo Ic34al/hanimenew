@@ -300,6 +300,9 @@ class WatchHentaiProvider:
         """Parse WatchHentai's actual download-button markup into CDN candidates."""
         soup = BeautifulSoup(page_html, "lxml")
         containers = soup.select("._4continuar")
+        # If the site changes its wrapper class, inspect only controls that
+        # explicitly look like download/quality actions. Never treat every
+        # external navigation/social link on the page as a video candidate.
         if not containers:
             containers = [soup]
         found: dict[str, dict[str, str]] = {}
@@ -330,6 +333,13 @@ class WatchHentaiProvider:
                         match = pattern.search(raw)
                         if match:
                             extracted.append(match.group(1))
+                if not soup.select("._4continuar"):
+                    # Fallback markup: accept only controls whose visible text
+                    # or attributes identify a download/quality action.
+                    searchable = " ".join([label, classes, *raw_values]).casefold()
+                    if not (re.search(r"\\b\\d{3,4}p\\b", searchable)
+                            or "download" in searchable or "fa-download" in searchable):
+                        continue
                 for raw in extracted:
                     candidate = urljoin("https://watchhentai.net/", unescape(raw).strip())
                     parsed = urlparse(candidate)
