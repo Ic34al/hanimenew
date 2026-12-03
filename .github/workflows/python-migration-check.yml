@@ -27,3 +27,12 @@ jobs:
 
       - name: Run unit smoke tests
         run: python -m unittest discover -s tests -v
+
+      - name: Live WatchHentai API and media-byte probe
+        if: github.event_name == 'push'
+        continue-on-error: true
+        env:
+          WATCHHENTAI_API_BASE: https://watchhentai-api.vercel.app/api
+          LIVE_PROBE_SERIES: Kegareboshi
+          LIVE_PROBE_EPISODE: "3"
+        run: python tests/live_watchhentai_probe.py
