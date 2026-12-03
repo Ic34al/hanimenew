@@ -337,7 +337,7 @@ class WatchHentaiProvider:
                     # Fallback markup: accept only controls whose visible text
                     # or attributes identify a download/quality action.
                     searchable = " ".join([label, classes, *raw_values]).casefold()
-                    if not (re.search(r"\\b\\d{3,4}p\\b", searchable)
+                    if not (re.search(r"\b\d{3,4}p\b", searchable)
                             or "download" in searchable or "fa-download" in searchable):
                         continue
                 for raw in extracted:
