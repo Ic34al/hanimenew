@@ -273,7 +273,7 @@ class HanimeNewWorker:
                     key=lambda row: normalized_title_score(series_title, str(row.get("title") or "")),
                     reverse=True,
                 )
-                episode_candidates: list[tuple[str, dict | None]] = []
+                episode_candidates: list[tuple[str, dict | None, dict | None]] = []
                 if ranked and normalized_title_score(
                     series_title, str(ranked[0].get("title") or "")
                 ) >= 0.90:
@@ -284,7 +284,7 @@ class HanimeNewWorker:
                         None,
                     )
                     if episode and episode.get("slug"):
-                        episode_candidates.append((str(episode["slug"]), series))
+                        episode_candidates.append((str(episode["slug"]), series, episode))
 
                 # WatchHentai's documented episode slugs use
                 # <series>-episode-<number>-id-01. Search can miss a series
@@ -300,7 +300,7 @@ class HanimeNewWorker:
                             None,
                         ))
 
-                for episode_slug, series in episode_candidates:
+                for episode_slug, series, episode in episode_candidates:
                     if provider_name == "WatchHentai":
                         data = await watch_fn(episode_slug)
                     else:
