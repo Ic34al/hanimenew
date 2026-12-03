@@ -29,7 +29,7 @@ KEY_RE = re.compile(r"^(watchhentai|hanime):([A-Za-z0-9._-]+)$|^(hh):([A-Za-z0-9
 def split_series_episode_title(title: str) -> tuple[str, int] | None:
     """Extract a clear trailing episode number without guessing from a random slug."""
     value = str(title or "").strip()
-    match = re.search(r"(?:episode|ep)?[\\s._-]*#?\\s*(\\d{1,3})\\s*$", value, re.I)
+    match = re.search(r"(?:episode|ep)?[\s._-]*#?\s*(\d{1,3})\s*$", value, re.I)
     if not match:
         return None
     series = value[:match.start()].strip(" -_:.#")
