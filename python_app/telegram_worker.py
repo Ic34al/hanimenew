@@ -210,7 +210,12 @@ class HanimeNewWorker:
 
         for provider_name, search_fn, series_fn, watch_fn in providers:
             try:
-                matches = await search_fn(series_title)
+                try:
+                    matches = await search_fn(series_title)
+                except Exception as search_exc:
+                    matches = []
+                    LOG.warning("%s series search failed; trying exact episode fallback: %s",
+                                provider_name, search_exc)
                 ranked = sorted(
                     matches or [],
                     key=lambda row: normalized_title_score(series_title, str(row.get("title") or "")),
@@ -221,15 +226,19 @@ class HanimeNewWorker:
                 if ranked and normalized_title_score(
                     series_title, str(ranked[0].get("title") or "")
                 ) >= 0.90:
-                    series = await series_fn(str(ranked[0].get("slug") or ""))
-                    episode = next(
-                        (row for row in series.get("episodes") or []
-                         if int(row.get("number") or 0) == episode_number),
-                        None,
-                    )
-                    if episode and (episode.get("slug") or episode.get("id")):
-                        episode_candidates.append((str(episode.get("slug") or episode.get("id")),
-                                                   series, episode))
+                    try:
+                        series = await series_fn(str(ranked[0].get("slug") or ""))
+                        episode = next(
+                            (row for row in series.get("episodes") or []
+                             if int(row.get("number") or 0) == episode_number),
+                            None,
+                        )
+                        if episode and (episode.get("slug") or episode.get("id")):
+                            episode_candidates.append((str(episode.get("slug") or episode.get("id")),
+                                                       series, episode))
+                    except Exception as series_exc:
+                        LOG.warning("%s series detail failed; trying exact episode fallback: %s",
+                                    provider_name, series_exc)
 
                 # Always retain the documented WatchHentai episode convention
                 # as a second candidate, even if the search index found a row.
