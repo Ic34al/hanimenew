@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import asyncio
 import re
 import sys
 import urllib.error
@@ -138,8 +139,8 @@ def safe_display(url: str) -> str:
     return f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
 
 
-def probe_media(url: str):
-    headers = {"Referer": "https://watchhentai.net/"}
+def probe_media(url: str, extra_headers: dict | None = None):
+    headers = {"Referer": "https://watchhentai.net/", **(extra_headers or {})}
     status, response_headers, final_url, body = request(url, headers=headers, byte_range=True)
     ctype = (response_headers.get("Content-Type") or "").lower()
     final = urllib.parse.urlsplit(final_url)
@@ -164,6 +165,82 @@ def probe_media(url: str):
     if ctype.startswith("video/") or "application/octet-stream" in ctype or response_headers.get("Content-Range"):
         return True, f"media bytes reachable: HTTP {status}, {ctype or 'range response'}"
     return False, f"not confirmed as media: HTTP {status}, {ctype or 'unknown content-type'}"
+
+
+async def live_python_provider_probe():
+    """Exercise the actual Python provider clients used by the worker."""
+    import asyncio
+    from python_app.providers import WatchHentaiProvider
+    from python_app.hentai_haven import HentaiHavenProvider
+
+    playable = []
+
+    # Test WatchHentai's real Python resolver, including iframe-page extraction.
+    try:
+        wh = WatchHentaiProvider(BASE)
+        matches = await asyncio.wait_for(wh.search(SERIES_QUERY), timeout=55)
+        exact = next((row for row in matches if norm(row.get("title", "")) == norm(SERIES_QUERY)), None)
+        slugs = []
+        if exact:
+            try:
+                series = await asyncio.wait_for(wh.series(exact["slug"]), timeout=35)
+                for ep in series.get("episodes") or []:
+                    if episode_no(ep) == EPISODE_NUMBER and ep.get("slug"):
+                        slugs.append(ep["slug"])
+            except Exception as exc:
+                print("WH_PY_SERIES_ERROR", str(exc)[:220])
+        fallback_slug = re.sub(r"[^a-z0-9]+", "-", SERIES_QUERY.casefold()).strip("-")
+        slugs.append(f"{fallback_slug}-episode-{EPISODE_NUMBER}-id-01")
+        slugs = list(dict.fromkeys(slugs))
+        print("WH_PY_SERIES_MATCH", exact, "episode_slugs", slugs)
+        for slug in slugs[:3]:
+            try:
+                data = await asyncio.wait_for(wh.watch(slug), timeout=70)
+                sources = data.get("sources") or []
+                print(f"WH_PY_WATCH {slug} sources={len(sources)}")
+                for source in sources:
+                    url = source.get("url") or source.get("src")
+                    try:
+                        ok, detail = probe_media(url)
+                    except Exception as exc:
+                        ok, detail = False, str(exc)
+                    print(f"WH_PY_MEDIA {'PASS' if ok else 'FAIL'} label={source.get('label')} url={safe_display(url)} detail={detail}")
+                    if ok:
+                        playable.append(("WatchHentai", slug, url))
+            except Exception as exc:
+                print(f"WH_PY_WATCH_ERROR {slug}: {str(exc)[:350]}")
+    except Exception as exc:
+        print("WH_PY_PROVIDER_ERROR", str(exc)[:350])
+
+    # Test HentaiHaven's actual series -> episode -> player/API source route.
+    try:
+        hh = HentaiHavenProvider()
+        matches = await asyncio.wait_for(hh.search(SERIES_QUERY), timeout=40)
+        exact = next((row for row in matches if norm(row.get("title", "")) == norm(SERIES_QUERY)), None)
+        print("HH_PY_SERIES_MATCH", exact)
+        if exact:
+            series = await asyncio.wait_for(hh.series(exact["slug"]), timeout=40)
+            episode = next((ep for ep in series.get("episodes") or []
+                            if episode_no(ep) == EPISODE_NUMBER), None)
+            print("HH_PY_EPISODE_MATCH", episode)
+            if episode:
+                episode_id = str(episode.get("id") or episode.get("slug") or "")
+                result = await asyncio.wait_for(hh.sources(episode_id), timeout=50)
+                sources = result.get("sources") or []
+                print(f"HH_PY_SOURCES episode={episode_id} count={len(sources)}")
+                for source in sources:
+                    url = source.get("url") or source.get("src")
+                    try:
+                        ok, detail = probe_media(url, source.get("headers"))
+                    except Exception as exc:
+                        ok, detail = False, str(exc)
+                    print(f"HH_PY_MEDIA {'PASS' if ok else 'FAIL'} label={source.get('label')} url={safe_display(url)} detail={detail}")
+                    if ok:
+                        playable.append(("HentaiHaven", episode_id, url))
+    except Exception as exc:
+        print("HH_PY_PROVIDER_ERROR", str(exc)[:350])
+
+    return playable
 
 
 def main():
@@ -245,12 +322,14 @@ def main():
                 print(f"MEDIA_PROBE {'PASS' if ok else 'FAIL'} label={label!r} url={safe_display(url)} detail={detail}")
                 if ok:
                     playable.append((slug, endpoint, url, label))
+    python_provider_playable = asyncio.run(live_python_provider_probe())
+    playable.extend(python_provider_playable)
     if playable:
         print("LIVE_PROBE_RESULT=PASS")
         print("PLAYABLE_CANDIDATE_COUNT", len(playable))
         return 0
     print("LIVE_PROBE_RESULT=FAIL")
-    print("No API candidate delivered a confirmed video byte or playable HLS segment.")
+    print("No WatchHentai/HentaiHaven candidate delivered a confirmed video byte or playable HLS segment.")
     if search_error:
         print("Initial search error was:", search_error)
     return 1
