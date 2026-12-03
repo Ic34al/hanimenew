@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from pathlib import Path
 from pyrogram import Client
-from pyrogram.enums import ChatMemberStatus
 from pyrogram.types import ChatPrivileges
 
 
@@ -36,19 +35,13 @@ class TelegramPublisher:
             promoted = await self.user.promote_chat_member(
                 channel.id, bot_username, privileges=privileges
             )
-            if promoted is False:
+            # Pyrofork returns True after Telegram accepts channels.EditAdmin.
+            # Do not call get_chat_member() here: on freshly-created channels
+            # Pyrogram may issue channels.GetParticipant from the user session,
+            # which can return USER_NOT_PARTICIPANT even after promotion succeeds.
+            # That read-back is unnecessary and can falsely abort a valid setup.
+            if promoted is not True:
                 raise RuntimeError("Telegram did not confirm bot administrator promotion.")
-            member = await self.user.get_chat_member(channel.id, bot_username)
-            if member.status not in (ChatMemberStatus.ADMINISTRATOR, ChatMemberStatus.OWNER):
-                raise RuntimeError(
-                    f"Bot was not promoted to channel administrator (status: {member.status})."
-                )
-            if member.status != ChatMemberStatus.OWNER:
-                actual = getattr(member, "privileges", None)
-                if not actual or not getattr(actual, "can_post_messages", False):
-                    raise RuntimeError(
-                        "Bot is an administrator but does not have permission to post channel messages."
-                    )
             invite = await self.user.export_chat_invite_link(channel.id)
             return {"channel_id": str(channel.id), "invite_link": invite}
         except Exception as exc:
