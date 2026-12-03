@@ -240,7 +240,7 @@ class WatchHentaiProvider:
     def _is_probable_media(url: str, mime: str = "", allow_extensionless: bool = False) -> bool:
         parsed = urlparse(url)
         path = parsed.path.lower()
-        if re.search(r"\\.(mp4|m3u8|mpd|webm|mkv|mov|ts)(?:$)", path):
+        if re.search(r"[.](mp4|m3u8|mpd|webm|mkv|mov|ts)(?:$)", path):
             return True
         mime = str(mime or "").lower()
         return mime.startswith("video/") or "mpegurl" in mime or (allow_extensionless and bool(parsed.netloc))
