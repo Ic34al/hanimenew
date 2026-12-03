@@ -77,6 +77,80 @@ async def download_video(url: str, folder: str, headers: dict | None = None,
     return target
 
 
+def hanime_format_selector(quality: str = "720") -> str:
+    """Build a yt-dlp format preference, falling back to lower public resolutions."""
+    order = ["1080", "720", "480", "360"]
+    requested = str(quality or "720").strip().lower().removesuffix("p")
+    if requested not in order:
+        requested = "720"
+    start = order.index(requested)
+    choices = order[start:] + ["best"]
+    return "/".join(f"{item}p" if item != "best" else item for item in choices)
+
+
+async def download_hanime_video(slug: str, folder: str, quality: str = "720") -> Path:
+    """Download with yt-dlp's HanimeTV extractor rather than raw manifest URLs."""
+    import re
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", str(slug or "")):
+        raise MediaError("Invalid Hanime video slug.")
+    output_dir = Path(folder)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    page_url = "https://hanime.tv/videos/hentai/" + str(slug)
+    options = {
+        "format": hanime_format_selector(quality),
+        "outtmpl": str(output_dir / "hanime.%(ext)s"),
+        "merge_output_format": "mp4",
+        "external_downloader": "ffmpeg",
+        "noplaylist": True,
+        "quiet": True,
+        "no_warnings": True,
+        "retries": 3,
+        "fragment_retries": 8,
+        "concurrent_fragment_downloads": 1,
+        "socket_timeout": 35,
+        "overwrites": True,
+        "continuedl": True,
+    }
+
+    def run_extractor() -> Path:
+        try:
+            from yt_dlp import YoutubeDL
+        except ImportError as exc:
+            raise MediaError("Hanime extractor dependencies are missing: install yt-dlp and hanime-plugin.") from exc
+        try:
+            with YoutubeDL(options) as downloader:
+                info = downloader.extract_info(page_url, download=True)
+                candidates: list[Path] = []
+                if isinstance(info, dict):
+                    for item in info.get("requested_downloads") or []:
+                        if isinstance(item, dict):
+                            path = item.get("filepath") or item.get("_filename")
+                            if path:
+                                candidates.append(Path(path))
+                    for key in ("filepath", "_filename"):
+                        if info.get(key):
+                            candidates.append(Path(info[key]))
+                    try:
+                        candidates.append(Path(downloader.prepare_filename(info)))
+                    except Exception:
+                        pass
+                candidates.extend(output_dir.glob("hanime.*"))
+                valid = [
+                    path for path in candidates
+                    if path.is_file() and path.stat().st_size >= 1024
+                    and not path.name.endswith((".part", ".ytdl"))
+                ]
+                if not valid:
+                    raise MediaError("Hanime extractor finished without producing a usable video file.")
+                return max(valid, key=lambda path: path.stat().st_size)
+        except MediaError:
+            raise
+        except Exception as exc:
+            raise MediaError("Hanime yt-dlp extraction/download failed: " + str(exc)[:500]) from exc
+
+    return await asyncio.to_thread(run_extractor)
+
+
 class FFmpeg:
     def __init__(self, binary: str | None = None, threads: int = 2):
         self.binary = binary or shutil.which("ffmpeg") or ""
