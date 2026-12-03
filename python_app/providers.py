@@ -291,193 +291,208 @@ class WatchHentaiProvider:
                         break
         return list(found.values())
 
-    async def watch(self, slug: str) -> dict[str,Any]:
-        if not re.fullmatch(r"[A-Za-z0-9-]+",slug):
-            raise ProviderError("Invalid episode slug")
-        data = await self.get("/watch/" + quote(slug, safe=""))
-        player = data.get("player") if isinstance(data.get("player"), dict) else {}
-        sources: list[dict[str,Any]] = []
-        seen: set[str] = set()
+    @staticmethod
+    def _collect_video_sources(payload: Any, *, trust_download_sources: bool = False) -> list[dict[str, Any]]:
+        """Collect only direct media candidates from the WatchHentai API schema.
 
-        def add(raw: Any, label: str, mime: str = "", *, wrapped: bool = False, allow_extensionless: bool = False):
+        The API exposes player.sources on /watch and direct CDN sources on
+        /download. A landing page must never be relabelled as video/mp4 merely
+        because it appears in a field named src or url.
+        """
+        found: dict[str, dict[str, Any]] = {}
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+            "Referer": "https://watchhentai.net/",
+            "Origin": "https://watchhentai.net",
+        }
+        media_extensions = {".mp4", ".m3u8", ".m3u", ".mpd", ".webm", ".mkv", ".mov", ".ts"}
+
+        def add(raw: Any, label: str, mime: str = "", *, allow_extensionless: bool = False) -> None:
             if not isinstance(raw, str) or not raw.strip():
                 return
-            value = unescape(raw.strip()).replace("\\/", "/")
-            if wrapped:
-                value = self._unwrap_player_source(value)
-            else:
-                for _ in range(3):
-                    decoded = unquote(value)
-                    if decoded == value:
-                        break
-                    value = decoded
+            value = unescape(raw.strip()).replace("\\/", "/").replace("&amp;", "&")
+            for _ in range(3):
+                decoded = unquote(value)
+                if decoded == value:
+                    break
+                value = decoded
+            # JWPlayer/Plyr wrappers put the real CDN stream into ?source=.
             parsed = urlparse(value)
+            if parsed.scheme in ("https", "http") and parsed.netloc:
+                embedded = (parse_qs(parsed.query).get("source")
+                            or parse_qs(parsed.query).get("file")
+                            or parse_qs(parsed.query).get("url")
+                            or [""])[0]
+                if embedded:
+                    value = unquote(unescape(embedded)).strip()
+                    parsed = urlparse(value)
             if parsed.scheme not in ("https", "http") or not parsed.netloc:
                 return
-            if parsed.hostname and (parsed.hostname.lower() == "watchhentai.net" or parsed.hostname.lower().endswith(".watchhentai.net")):
+            path = parsed.path.lower()
+            extension_media = any(path.endswith(ext) for ext in media_extensions)
+            normalized_mime = str(mime or "").lower().strip()
+            mime_media = (
+                normalized_mime.startswith("video/")
+                or "mpegurl" in normalized_mime
+                or "dash+xml" in normalized_mime
+                or normalized_mime in {"mp4", "m3u8", "m3u", "mpd", "hls"}
+            )
+            host = (parsed.hostname or "").lower().removeprefix("www.")
+            # The API can expose the WatchHentai episode/download page in a
+            # player field. Reject those pages unless the URL itself is a media file.
+            if host == "watchhentai.net" and not extension_media:
                 return
-            if not self._is_probable_media(value, mime, allow_extensionless):
+            if not (extension_media or mime_media or allow_extensionless):
                 return
-            if value in seen:
+            if value in found:
                 return
-            seen.add(value)
-            sources.append({
+            source_type = normalized_mime or (
+                "application/vnd.apple.mpegurl" if path.endswith((".m3u8", ".m3u"))
+                else "application/dash+xml" if path.endswith(".mpd")
+                else "video/mp4" if extension_media else ""
+            )
+            found[value] = {
                 "url": value,
                 "label": str(label or "WatchHentai source"),
-                "type": str(mime or "video/mp4"),
-                "headers": {
-                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
-                    "Referer": "https://watchhentai.net/",
-                    "Origin": "https://watchhentai.net",
-                },
-            })
+                "type": source_type,
+                "headers": headers,
+                "is_hls": "mpegurl" in source_type or source_type in {"hls", "m3u8"} or path.endswith((".m3u8", ".m3u")),
+            }
 
-        # 1. API's structured player fields. originalSrc/alternateSrc are JWPlayer
-        # iframe URLs, not videos; their ?source= parameter contains the CDN URL.
-        for field in ("src", "originalSrc", "alternateSrc"):
-            value = player.get(field)
-            if not isinstance(value, str):
-                continue
-            direct = self._unwrap_player_source(value)
-            if direct:
-                add(direct, "WatchHentai " + field, "video/mp4", allow_extensionless=True)
-            elif field == "src":
-                add(value, "WatchHentai direct player", "video/mp4", allow_extensionless=True)
-        for item in player.get("sources") or []:
-            if isinstance(item, dict):
-                raw = item.get("src") or item.get("file") or item.get("url")
-                add(raw, item.get("label") or item.get("quality") or "WatchHentai player source",
-                    item.get("type") or item.get("mimeType") or "video/mp4", allow_extensionless=True)
+        def scan(node: Any, key: str = "", inherited_mime: str = "", depth: int = 0) -> None:
+            if depth > 8 or node is None:
+                return
+            if isinstance(node, list):
+                for item in node:
+                    scan(item, key, inherited_mime, depth + 1)
+                return
+            if isinstance(node, dict):
+                local_mime = str(node.get("type") or node.get("mimeType") or node.get("mime") or inherited_mime or "")
+                media_keys = {"src", "file", "url", "downloadUrl", "originalSrc", "alternateSrc"}
+                for candidate_key in media_keys:
+                    candidate = node.get(candidate_key)
+                    if isinstance(candidate, str):
+                        add(candidate, str(node.get("label") or node.get("quality") or candidate_key), local_mime)
+                for child_key, child in node.items():
+                    if child_key not in media_keys:
+                        scan(child, child_key, local_mime, depth + 1)
+                return
+            if isinstance(node, str) and key.lower() in {
+                "src", "file", "url", "href", "link", "downloadurl", "originalsrc", "alternatesrc"
+            }:
+                add(node, key or "WatchHentai source", inherited_mime)
 
-        # 2. Some deployed API versions return the iframe but omit player.sources.
-        # Fetch the canonical watch page and reproduce the upstream API's iframe
-        # extraction, accepting the embedded source only after URL validation.
+        scan(payload)
+        if isinstance(payload, dict):
+            data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+            player = data.get("player") if isinstance(data.get("player"), dict) else {}
+            # Preserve the API's explicit player.type (normally "mp4"/"m3u8").
+            if player.get("src"):
+                add(player["src"], "WatchHentai player", player.get("type") or "")
+            for item in player.get("sources") or []:
+                if isinstance(item, dict):
+                    add(item.get("src") or item.get("file") or item.get("url"),
+                        item.get("label") or item.get("quality") or "WatchHentai quality",
+                        item.get("type") or item.get("mimeType") or "")
+            # /api/download returns {sources:[{url,label,host}]}; these are the
+            # provider's documented direct CDN candidates, but download_video
+            # still validates the actual HTTP content-type and rejects HTML.
+            download = data.get("download") if isinstance(data.get("download"), dict) else data
+            for item in download.get("sources") or []:
+                if isinstance(item, dict):
+                    add(item.get("url") or item.get("src"),
+                        item.get("label") or item.get("host") or "WatchHentai download",
+                        item.get("type") or item.get("mimeType") or "",
+                        allow_extensionless=trust_download_sources)
+        return list(found.values())
+
+    async def watch(self, slug: str) -> dict[str,Any]:
+        if not re.fullmatch(r"[A-Za-z0-9-]+", slug):
+            raise ProviderError("Invalid episode slug")
+        encoded_slug = quote(slug, safe="")
+        watch_data: dict[str, Any] = {}
+        download_data: dict[str, Any] = {}
+        watch_error = None
+        download_error = None
+        try:
+            watch_data = await self.get("/watch/" + encoded_slug)
+        except Exception as exc:
+            watch_error = exc
+            __import__("logging").getLogger("hanimenew").warning(
+                "WatchHentai /watch API failed for %s: %s", slug, exc
+            )
+
+        sources = self._collect_video_sources(watch_data)
+        # Always query /download, not only when /watch returns zero candidates.
+        # Some API versions provide a misleading player.src landing page while
+        # /download contains the real quality-specific CDN links.
+        try:
+            download_data = await self.get("/download/" + encoded_slug)
+            for source in self._collect_video_sources(download_data, trust_download_sources=True):
+                if not any(existing["url"] == source["url"] for existing in sources):
+                    sources.append(source)
+        except Exception as exc:
+            download_error = exc
+            __import__("logging").getLogger("hanimenew").warning(
+                "WatchHentai /download API failed for %s: %s", slug, exc
+            )
+
+        # Final fallback: scrape the site's published download buttons only
+        # when both API routes failed to expose any usable candidate.
+        direct_scrape_error = None
         if not sources:
-            page_url = f"https://watchhentai.net/videos/{quote(slug, safe='')}/"
+            page_urls = [
+                f"https://watchhentai.net/download/{encoded_slug}/",
+                f"https://watchhentai.net/videos/{encoded_slug}/",
+            ]
             browser_headers = {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+                "User-Agent": headers["User-Agent"],
                 "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
                 "Accept-Language": "en-US,en;q=0.9",
                 "Referer": "https://watchhentai.net/",
             }
-            timeout = aiohttp.ClientTimeout(total=25, connect=10)
-            try:
-                async with aiohttp.ClientSession(timeout=timeout, headers=browser_headers) as session:
-                    async with session.get(page_url, allow_redirects=True) as response:
-                        if response.status < 400:
-                            page_html = await response.text()
-                            soup = BeautifulSoup(page_html, "lxml")
-                            frame = soup.select_one("#search_iframe") or soup.select_one("iframe.metaframe") or soup.select_one("iframe")
-                            player_url = ""
-                            if frame:
-                                player_url = str(frame.get("data-litespeed-src") or frame.get("data-src") or frame.get("src") or "")
-                            if player_url:
-                                player_url = urljoin(page_url, player_url)
-                                direct = self._unwrap_player_source(player_url)
-                                if direct:
-                                    add(direct, "WatchHentai iframe source", "video/mp4", allow_extensionless=True)
-                                if not sources:
-                                    try:
-                                        async with session.get(player_url, allow_redirects=True) as player_response:
-                                            if player_response.status < 400:
-                                                player_html = await player_response.text()
-                                                player_soup = BeautifulSoup(player_html, "lxml")
-                                                script_text = " ".join(
-                                                    script.get_text(" ", strip=True)
-                                                    for script in player_soup.find_all("script")
-                                                )
-                                                jw = re.search(
-                                                    r"var\s+jw\s*=\s*(\{[\s\S]*?\})\s*(?:</script>|;)",
-                                                    player_html, re.I,
-                                                )
-                                                if jw:
-                                                    file_match = re.search(r'"file"\s*:\s*"([^"]+)"', jw.group(1), re.I)
-                                                    if file_match:
-                                                        add(unescape(file_match.group(1)).replace(chr(92) + "/", "/"),
-                                                            "WatchHentai JWPlayer file", "video/mp4", allow_extensionless=True)
-                                                schema_node = player_soup.find("script", attrs={"type": "application/ld+json"})
-                                                if schema_node:
-                                                    try:
-                                                        schema = json.loads(schema_node.get_text(strip=True))
-                                                        add(schema.get("contentUrl"), "WatchHentai player schema", "video/mp4", allow_extensionless=True)
-                                                    except Exception:
-                                                        pass
-                                                if not sources:
-                                                    sources_block = re.search(
-                                                        r"sources\s*:\s*\[([\s\S]*?)\]",
-                                                        script_text or player_html, re.I,
-                                                    )
-                                                    if sources_block:
-                                                        for file_match in re.finditer(r'"file"\s*:\s*"([^"]+)"', sources_block.group(1), re.I):
-                                                            add(unescape(file_match.group(1)).replace(chr(92) + "/", "/"),
-                                                                "WatchHentai quality source", "video/mp4", allow_extensionless=True)
-                                    except Exception as player_error:
-                                        __import__("logging").getLogger("hanimenew").warning(
-                                            "WatchHentai embedded player fallback failed for %s: %s", slug, player_error
-                                        )
-                        else:
-                            __import__("logging").getLogger("hanimenew").warning(
-                                "WatchHentai watch page returned HTTP %s for %s", response.status, slug
-                            )
-            except Exception as scrape_error:
-                __import__("logging").getLogger("hanimenew").warning(
-                    "WatchHentai direct page fallback failed for %s: %s", slug, scrape_error
-                )
-
-        # 3. The API response includes the canonical downloadUrl, but earlier
-        # versions of the API did not scrape its quality buttons. Fetch both its
-        # canonical URL and the documented API route, then parse the actual
-        # _4continuar button onclick targets (these point to external CDNs).
-        if not sources:
-            download_page_urls = []
-            if isinstance(player.get("downloadUrl"), str) and player.get("downloadUrl").startswith("https://"):
-                download_page_urls.append(player["downloadUrl"])
-            download_page_urls.append(f"https://watchhentai.net/download/{quote(slug, safe='')}/")
-            browser_headers = {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
-                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                "Referer": "https://watchhentai.net/",
-            }
             timeout = aiohttp.ClientTimeout(total=30, connect=10)
-            for download_page_url in dict.fromkeys(download_page_urls):
+            for page_url in page_urls:
                 try:
                     async with aiohttp.ClientSession(timeout=timeout, headers=browser_headers) as session:
-                        async with session.get(download_page_url, allow_redirects=True) as response:
-                            if response.status < 400:
-                                download_html = await response.text()
-                                for item in self._extract_download_links(download_html):
-                                    add(item["url"], item["label"], "video/mp4", allow_extensionless=True)
-                except Exception as page_error:
+                        async with session.get(page_url, allow_redirects=True) as response:
+                            if response.status >= 400:
+                                continue
+                            page_html = await response.text()
+                            for item in self._extract_download_links(page_html):
+                                source = self._collect_video_sources(
+                                    {"sources": [{"url": item["url"], "label": item["label"]}]},
+                                    trust_download_sources=True,
+                                )
+                                for candidate in source:
+                                    if not any(existing["url"] == candidate["url"] for existing in sources):
+                                        sources.append(candidate)
+                    if sources:
+                        break
+                except Exception as exc:
+                    direct_scrape_error = exc
                     __import__("logging").getLogger("hanimenew").warning(
-                        "WatchHentai download-page scrape failed for %s: %s", slug, page_error
+                        "WatchHentai direct download scrape failed for %s: %s", slug, exc
                     )
-                if sources:
-                    break
-
-        # 4. API download route; some API deployments already return parsed
-        # quality links. Prefer them when present, without hiding earlier errors.
-        if not sources:
-            try:
-                download_data = await self.get("/download/" + quote(slug, safe=""))
-                for item in download_data.get("sources") or []:
-                    if isinstance(item, dict):
-                        add(item.get("url"), item.get("label") or item.get("host") or "WatchHentai download",
-                            item.get("type") or "video/mp4", allow_extensionless=True)
-            except Exception as download_error:
-                __import__("logging").getLogger("hanimenew").warning(
-                    "WatchHentai download API fallback failed for %s: %s", slug, download_error
-                )
 
         if not sources:
-            player_fields = ",".join(sorted(player.keys())) or "none"
+            def keys(value: Any) -> str:
+                return ",".join(sorted(value.keys())) if isinstance(value, dict) else "none"
             raise ProviderError(
-                f"WatchHentai has metadata for '{slug}' but its API, embedded player page, "
-                f"and download endpoint exposed no playable media source (player fields: {player_fields})."
+                f"WatchHentai could not resolve a direct media source for '{slug}'. "
+                f"/watch fields=[{keys(watch_data)}], player fields=[{keys(watch_data.get('player') if isinstance(watch_data, dict) else None)}], "
+                f"/download fields=[{keys(download_data)}]. "
+                f"{'watch API: ' + str(watch_error) + '. ' if watch_error else ''}"
+                f"{'download API: ' + str(download_error) + '. ' if download_error else ''}"
+                f"{'page scrape: ' + str(direct_scrape_error) if direct_scrape_error else ''}"
             )
+
+        meta = watch_data if watch_data else download_data
+        player = meta.get("player") if isinstance(meta.get("player"), dict) else {}
         return {
-            "title": str(data.get("seriesTitle") or data.get("title") or slug),
-            "synopsis": str(data.get("synopsis") or data.get("description") or ""),
-            "poster": str(data.get("seriesPoster") or data.get("thumbnail") or player.get("thumbnail") or ""),
+            "title": str(meta.get("seriesTitle") or meta.get("title") or download_data.get("seriesTitle") or slug),
+            "synopsis": str(meta.get("synopsis") or meta.get("description") or download_data.get("synopsis") or ""),
+            "poster": str(meta.get("seriesPoster") or meta.get("thumbnail") or download_data.get("thumbnail") or player.get("thumbnail") or ""),
             "sources": sources,
         }
 
