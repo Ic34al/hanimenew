@@ -297,7 +297,13 @@ class HanimeNewWorker:
                     sources.append({
                         "url": url,
                         "label": item.get("label") or provider_name,
-                        "headers": item.get("headers") or {"Referer": "https://watchhentai.net/" if provider_name == "WatchHentai" else "https://hentaihaven.xxx/"},
+                        "headers": item.get("headers") or {
+                            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+                            "Referer": "https://watchhentai.net/" if provider_name == "WatchHentai" else "https://hentaihaven.xxx/",
+                            **({"Origin": "https://watchhentai.net"} if provider_name == "WatchHentai" else {}),
+                        },
+                        "type": item.get("type") or "",
+                        "is_hls": bool(item.get("is_hls")),
                     })
                 if sources:
                     LOG.warning(
