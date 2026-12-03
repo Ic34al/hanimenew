@@ -365,8 +365,14 @@ class HanimeNewWorker:
                             except Exception as exc:
                                 source_error = exc
                                 LOG.warning("Alternate source %s failed: %s", source.get("label"), exc)
-                if final_video is None and key.startswith("hanime:"):
-                    # Last-resort extractor attempt for transient manifest failures.
+                extractor_error_text = str(source_error or "").casefold()
+                extractor_retry_blocked = any(
+                    token in extractor_error_text for token in ("403", "webpage instead of a video", "text/html")
+                )
+                if final_video is None and key.startswith("hanime:") and not extractor_retry_blocked:
+                    # Last-resort extractor attempt only when the original failure
+                    # was not an explicit page/edge denial. Repeating a blocked
+                    # webpage request from the same server cannot repair a 403.
                     try:
                         raw = await download_hanime_video(
                             key.split(":", 1)[1],
