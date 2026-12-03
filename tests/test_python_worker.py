@@ -144,6 +144,18 @@ class WatchHentaiApiSourceCollectionTests(unittest.TestCase):
         }
         self.assertEqual(WatchHentaiProvider._collect_video_sources(payload), [])
 
+    def test_player_quality_sources_are_sorted_highest_first(self):
+        payload = {
+            "player": {
+                "sources": [
+                    {"src": "https://hstorage.example/episode-720p.mp4", "type": "video/mp4", "label": "720p"},
+                    {"src": "https://hstorage.example/episode-1080p.mp4", "type": "video/mp4", "label": "1080p"},
+                ]
+            }
+        }
+        sources = WatchHentaiProvider._collect_video_sources(payload)
+        self.assertEqual([item["label"] for item in sources], ["1080p", "720p"])
+
     def test_keep_player_quality_sources(self):
         payload = {
             "player": {
