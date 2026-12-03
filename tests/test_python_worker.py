@@ -3,7 +3,7 @@ from __future__ import annotations
 import base64
 import unittest
 
-from python_app.telegram_worker import KEY_RE, split_series_episode_title, normalized_title_score
+from python_app.telegram_worker import KEY_RE, split_series_episode_title, normalized_title_score, HanimeNewWorker
 from python_app.database import Database
 from python_app.providers import HanimeProvider, WatchHentaiProvider
 from python_app.media import hanime_format_selector
@@ -198,3 +198,46 @@ class WatchHentaiApiSourceCollectionTests(unittest.TestCase):
             if not any(item["url"] == source["url"] for item in combined):
                 combined.append(source)
         self.assertEqual({x["label"] for x in combined}, {"720p", "1080p"})
+
+
+class WatchHentaiHanimeFallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def test_watchhentai_guessed_exact_episode_slug_when_search_misses(self):
+        class FakeWatchHentai:
+            def __init__(self):
+                self.requested = []
+
+            async def search(self, query):
+                return []
+
+            async def watch(self, slug):
+                self.requested.append(slug)
+                return {
+                    "title": "Kegareboshi",
+                    "sources": [{
+                        "url": "https://cdn.example/kegareboshi-episode-3.m3u8",
+                        "label": "720p",
+                        "type": "application/vnd.apple.mpegurl",
+                        "headers": {"Referer": "https://watchhentai.net/"},
+                        "is_hls": True,
+                    }],
+                }
+
+        class FakeHentaiHaven:
+            async def search(self, query):
+                return []
+
+        worker = object.__new__(HanimeNewWorker)
+        worker.wh = FakeWatchHentai()
+        worker.hh = FakeHentaiHaven()
+
+        result = await worker._alternate_hanime_sources("Kegareboshi 3")
+
+        self.assertIsNotNone(result)
+        sources, metadata = result
+        self.assertEqual(
+            worker.wh.requested,
+            ["kegareboshi-episode-3-id-01"],
+        )
+        self.assertTrue(sources[0]["is_hls"])
+        self.assertEqual(sources[0]["type"], "application/vnd.apple.mpegurl")
+        self.assertEqual(metadata["episode_label"], "Episode 3")
