@@ -174,7 +174,7 @@ class HanimeProvider:
                     "extension": extension,
                     "mime_type": mime_type,
                     "is_hls": is_hls,
-                    "headers": {"User-Agent": headers["User-Agent"], "Referer": headers["Referer"]},
+                    "headers": {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36", "Referer": headers["Referer"]},
                 }
         streams = sorted(found.values(), key=lambda item: int(item.get("height") or 0), reverse=True)
         if not streams:
