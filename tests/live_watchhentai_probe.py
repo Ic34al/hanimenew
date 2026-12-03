@@ -144,6 +144,46 @@ def safe_display(url: str) -> str:
     return f"{parsed.scheme}://{parsed.netloc}{parsed.path}"
 
 
+def inspect_download_page(slug: str):
+    """Log current download-page markup without exposing tokens or query strings."""
+    try:
+        from bs4 import BeautifulSoup
+        url = f"https://watchhentai.net/download/{urllib.parse.quote(slug, safe='')}/"
+        status, headers, final_url, body = request(
+            url,
+            headers={
+                "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "Referer": "https://watchhentai.net/",
+            },
+        )
+        html = body.decode("utf-8", "replace")
+        soup = BeautifulSoup(html, "lxml")
+        print(
+            "DOWNLOAD_PAGE_DIAGNOSTIC",
+            "status=", status,
+            "content_type=", headers.get("Content-Type"),
+            "final_url=", safe_display(final_url),
+            "download_container=", bool(soup.select("._4continuar")),
+        )
+        controls = []
+        for node in soup.select("button, a, [data-url], [data-href]"):
+            label = node.get_text(" ", strip=True)
+            attrs = [
+                str(node.get("href") or ""),
+                str(node.get("onclick") or ""),
+                str(node.get("data-url") or ""),
+                str(node.get("data-href") or ""),
+            ]
+            searchable = " ".join([label, *attrs]).casefold()
+            if "download" not in searchable and not re.search(r"\\b\\d{3,4}p\\b", searchable):
+                continue
+            target = next((value for value in attrs if value.startswith(("https://", "http://", "/"))), "")
+            controls.append((label[:80], safe_display(urllib.parse.urljoin(final_url, target)) if target else ""))
+        print("DOWNLOAD_PAGE_CONTROLS", controls[:25])
+    except Exception as exc:
+        print("DOWNLOAD_PAGE_DIAGNOSTIC_ERROR", str(exc)[:300])
+
+
 def probe_media(url: str, extra_headers: dict | None = None):
     headers = {"Referer": "https://watchhentai.net/", **(extra_headers or {})}
     status, response_headers, final_url, body = request(url, headers=headers, byte_range=True)
@@ -294,6 +334,8 @@ def main():
     episode_slugs.append(f"{guessed}-episode-{EPISODE_NUMBER}-id-01")
     episode_slugs = list(dict.fromkeys(episode_slugs))
     print("EPISODE_SLUGS", episode_slugs)
+    if episode_slugs:
+        inspect_download_page(episode_slugs[0])
 
     playable = []
     for slug in episode_slugs:
