@@ -30,7 +30,6 @@ jobs:
 
       - name: Live WatchHentai API and media-byte probe
         if: github.event_name == 'push'
-        continue-on-error: true
         env:
           WATCHHENTAI_API_BASE: https://watchhentai-api.vercel.app/api
           LIVE_PROBE_SERIES: Kegareboshi
