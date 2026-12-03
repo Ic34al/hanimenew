@@ -132,3 +132,57 @@ class HanimeManifestMediaTypeTests(unittest.TestCase):
             "extension": "mp4",
             "mime_type": "video/mp4",
         }))
+
+
+class WatchHentaiApiSourceCollectionTests(unittest.TestCase):
+    def test_reject_watch_page_returned_in_player_src(self):
+        payload = {
+            "player": {
+                "src": "https://watchhentai.net/videos/sample-episode/",
+                "type": "mp4",
+            }
+        }
+        self.assertEqual(WatchHentaiProvider._collect_video_sources(payload), [])
+
+    def test_keep_player_quality_sources(self):
+        payload = {
+            "player": {
+                "type": "mp4",
+                "sources": [
+                    {"src": "https://hstorage.example/files/episode-720p.mp4", "type": "video/mp4", "label": "720p"}
+                ],
+            }
+        }
+        sources = WatchHentaiProvider._collect_video_sources(payload)
+        self.assertEqual(len(sources), 1)
+        self.assertEqual(sources[0]["label"], "720p")
+        self.assertEqual(sources[0]["url"], "https://hstorage.example/files/episode-720p.mp4")
+
+    def test_keep_download_endpoint_extensionless_cdn_candidate(self):
+        payload = {
+            "sources": [
+                {"url": "https://xupload.org/download/token/episode", "label": "720p", "host": "xupload.org"}
+            ]
+        }
+        sources = WatchHentaiProvider._collect_video_sources(payload, trust_download_sources=True)
+        self.assertEqual(len(sources), 1)
+        self.assertEqual(sources[0]["url"], "https://xupload.org/download/token/episode")
+
+    def test_merge_watch_and_download_endpoint_candidates(self):
+        watch = {
+            "player": {
+                "sources": [
+                    {"src": "https://hstorage.example/episode-720p.mp4", "type": "video/mp4", "label": "720p"}
+                ]
+            }
+        }
+        download = {
+            "sources": [
+                {"url": "https://xupload.org/download/token/episode-1080p.mp4", "label": "1080p"}
+            ]
+        }
+        combined = WatchHentaiProvider._collect_video_sources(watch)
+        for source in WatchHentaiProvider._collect_video_sources(download, trust_download_sources=True):
+            if not any(item["url"] == source["url"] for item in combined):
+                combined.append(source)
+        self.assertEqual({x["label"] for x in combined}, {"720p", "1080p"})
