@@ -156,6 +156,24 @@ class WatchHentaiApiSourceCollectionTests(unittest.TestCase):
         sources = WatchHentaiProvider._collect_video_sources(payload)
         self.assertEqual([item["label"] for item in sources], ["1080p", "720p"])
 
+    def test_extract_jwplayer_file_from_api_iframe_page(self):
+        page = '<script>var jw = {"file":"https://cdn.example/kegareboshi-720p.mp4"};</script>'
+        sources = WatchHentaiProvider._extract_player_page_sources(page)
+        self.assertEqual(len(sources), 1)
+        self.assertEqual(sources[0]["url"], "https://cdn.example/kegareboshi-720p.mp4")
+
+    def test_extract_quality_sources_from_player_page(self):
+        page = """<script>
+        sources: [
+          {file: "https://cdn.example/kegareboshi-1080p.mp4", type: "video/mp4", label: "1080p"},
+          {file: "https://cdn.example/kegareboshi-720p.m3u8", type: "application/vnd.apple.mpegurl", label: "720p"}
+        ];
+        </script>"""
+        sources = WatchHentaiProvider._extract_player_page_sources(page)
+        self.assertEqual(len(sources), 2)
+        self.assertEqual({item["label"] for item in sources}, {"1080p", "720p"})
+        self.assertTrue(any(item["is_hls"] for item in sources))
+
     def test_keep_player_quality_sources(self):
         payload = {
             "player": {
