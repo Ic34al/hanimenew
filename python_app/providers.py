@@ -553,7 +553,10 @@ class WatchHentaiProvider:
                 "WatchHentai /watch API failed for %s: %s", slug, exc
             )
 
-        sources = self._collect_video_sources(watch_data)
+        # The dedicated /download endpoint is the preferred source: it
+        # returns WatchHentai's quality-specific external download candidates.
+        # Keep /watch/player streams as fallbacks because they may be stale.
+        sources: list[dict[str, Any]] = []
 
         # Always inspect both player URLs, even when the API already returned a
         # candidate. The existing candidate may be a stale CDN object (404).
@@ -595,6 +598,7 @@ class WatchHentaiProvider:
         try:
             download_data = await self.get("/download/" + encoded_slug)
             for source in self._collect_video_sources(download_data, trust_download_sources=True):
+                source["_priority"] = 0
                 if not any(existing["url"] == source["url"] for existing in sources):
                     sources.append(source)
         except Exception as exc:
@@ -645,6 +649,14 @@ class WatchHentaiProvider:
                     "WatchHentai direct download scrape failed for %s at %s: %s",
                     slug, urlparse(page_url).path, exc
                 )
+
+        # Add /watch and player candidates after /download candidates so the
+        # uploader attempts the actual download-page mirrors first.
+        for source in self._collect_video_sources(watch_data):
+            source.setdefault("_priority", 1)
+            if not any(existing["url"] == source["url"] for existing in sources):
+                sources.append(source)
+        sources.sort(key=lambda item: int(item.get("_priority", 1)))
 
         if not sources:
             def keys(value: Any) -> str:
