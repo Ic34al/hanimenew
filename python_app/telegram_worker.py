@@ -137,7 +137,12 @@ class HanimeNewWorker:
                         "poster": item.get("poster") or item.get("cover") or "", "genres": item.get("tags") or []}
             try:
                 streams = await self.hanime.streams(slug)
-                normalized = [{"url": x["url"], "label": x.get("label") or "Hanime", "headers": {"Referer": "https://hanime.tv/"}} for x in streams]
+                normalized = [{
+                    "url": x["url"],
+                    "label": x.get("label") or "Hanime",
+                    "headers": x.get("headers") or {"Referer": "https://hanime.tv/"},
+                    "is_hls": bool(x.get("is_hls")),
+                } for x in streams]
             except ProviderError as hanime_error:
                 # Hanime's Cloudflare challenge blocks Heroku. Use the independent
                 # WatchHentai catalogue only when title + episode number match safely.
@@ -327,7 +332,10 @@ class HanimeNewWorker:
                 final_video = None
                 for source in resolved["sources"]:
                     try:
-                        raw = await download_video(source["url"], str(workdir / "download"), headers=source.get("headers"))
+                        raw = await download_video(
+                            source["url"], str(workdir / "download"),
+                            headers=source.get("headers"), force_hls=bool(source.get("is_hls")),
+                        )
                         final_video = await self.ffmpeg.remux_or_encode(raw, workdir, quality=os.getenv("HANIME_QUALITY", "720"))
                         source_error = None
                         break
