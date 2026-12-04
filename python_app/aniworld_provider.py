@@ -5,6 +5,8 @@ import re
 from pathlib import Path
 from urllib.parse import urlparse
 
+from .ffmpeg_runtime import ensure_ffmpeg
+
 
 class ProviderError(RuntimeError):
     pass
@@ -174,6 +176,7 @@ class AniWorldHentaiHavenProvider:
     async def download(self, episode) -> Path:
         def run_download() -> Path:
             try:
+                ensure_ffmpeg()
                 # Use AniWorld Downloader's own downloader: it handles HentaiHaven's
                 # HLS stream, separate audio rendition, retries and optional English
                 # WebVTT subtitle muxing.
