@@ -294,7 +294,11 @@ class CanonicalBulkEpisodeResolutionTests(unittest.TestCase):
             self.assertEqual(__import__("os").environ["ANIWORLD_PROVIDER"], "VOE")
             self.assertEqual(
                 __import__("os").environ["ANIWORLD_PROVIDER_FALLBACK_ORDER"],
-                "VOE,Filemoon,Doodstream",
+                AniWorldHentaiHavenProvider.HOSTER_FALLBACK_ORDER,
+            )
+            self.assertEqual(
+                AniWorldHentaiHavenProvider.HOSTER_FALLBACK_ORDER,
+                "VOE,Filemoon,Doodstream,MegaKino",
             )
 
         self.assertEqual(calls, ["https://hentaihaven.xxx/watch/test/"])
