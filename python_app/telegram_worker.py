@@ -22,7 +22,7 @@ from .media import FFmpeg
 from .uploader import TelegramPublisher
 
 LOG = logging.getLogger("hanimenew")
-WORKER_BUILD = "hentaihaven-aniworld-native-pyrogram-20261204-v4"
+WORKER_BUILD = "hentaihaven-slug-fix-pyrogram-20261204-v5"
 KEY_RE = re.compile(r"^watchhentai:([A-Za-z0-9-]{1,180})$")
 
 
