@@ -157,6 +157,85 @@ class ParseModeUploadTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(kwargs["parse_mode"], ParseMode.HTML)
 
 
+class BulkDownloadRetryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_download_retries_with_fresh_episode_resolution(self):
+        import tempfile
+        from pathlib import Path
+
+        class FakeProvider:
+            def __init__(self):
+                self.resolve_calls = 0
+                self.download_calls = 0
+
+            async def resolve(self, key, workdir):
+                self.resolve_calls += 1
+                return {
+                    "episode": object(),
+                    "title": "Test Series",
+                    "fallback": {"episode_label": "Episode 1"},
+                }
+
+            async def download(self, episode):
+                self.download_calls += 1
+                if self.download_calls < 3:
+                    raise RuntimeError("temporary source fetch failure")
+                target = Path(workdir) / "episode.mkv"
+                target.write_bytes(b"x" * 2048)
+                return target
+
+        with tempfile.TemporaryDirectory() as folder:
+            workdir = Path(folder)
+            provider = FakeProvider()
+            worker = object.__new__(
+                __import__("python_app.telegram_worker", fromlist=["HanimeNewWorker"]).HanimeNewWorker
+            )
+            worker.provider = provider
+            async def report(_stage):
+                return None
+
+            initial = {
+                "episode": object(),
+                "title": "Test Series",
+                "fallback": {"episode_label": "Episode 1"},
+            }
+            path, refreshed = await worker._download_episode_with_refresh(
+                "hh:test-series:1", workdir, initial, report
+            )
+            self.assertTrue(path.is_file())
+            self.assertEqual(provider.download_calls, 3)
+            self.assertEqual(provider.resolve_calls, 2)
+            self.assertEqual(refreshed["title"], "Test Series")
+
+    async def test_download_reports_final_error_after_all_attempts(self):
+        import tempfile
+
+        class FakeProvider:
+            def __init__(self):
+                self.resolve_calls = 0
+
+            async def resolve(self, key, workdir):
+                self.resolve_calls += 1
+                return {"episode": object(), "title": "Test", "fallback": {}}
+
+            async def download(self, episode):
+                raise RuntimeError("source host unavailable")
+
+        with tempfile.TemporaryDirectory() as folder:
+            provider = FakeProvider()
+            worker = object.__new__(
+                __import__("python_app.telegram_worker", fromlist=["HanimeNewWorker"]).HanimeNewWorker
+            )
+            worker.provider = provider
+            async def report(_stage):
+                return None
+            initial = {"episode": object(), "title": "Test", "fallback": {}}
+            with self.assertRaisesRegex(RuntimeError, "after 3 fresh-source attempts"):
+                await worker._download_episode_with_refresh(
+                    "hh:test-series:1", Path(folder), initial, report
+                )
+            self.assertEqual(provider.resolve_calls, 2)
+
+
 class DefaultProviderTests(unittest.TestCase):
     def test_only_hentaihaven_episode_keys_are_accepted(self):
         self.assertIsNotNone(KEY_RE.fullmatch("hh:overflow:1"))
