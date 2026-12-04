@@ -43,7 +43,16 @@ class TelegramPublisher:
             if promoted is not True:
                 raise RuntimeError("Telegram did not confirm bot administrator promotion.")
             invite = await self.user.export_chat_invite_link(channel.id)
-            return {"channel_id": str(channel.id), "invite_link": invite}
+            # create_channel() invokes Telegram and Pyrofork initially caches the
+            # raw Channel access hash. Capture it before returning; session-string
+            # MemoryStorage is otherwise empty again after a Heroku restart.
+            peer = await self.user.storage.get_peer_by_id(channel.id)
+            access_hash = int(peer.access_hash)
+            return {
+                "channel_id": str(channel.id),
+                "invite_link": invite,
+                "access_hash": access_hash,
+            }
         except Exception as exc:
             raise RuntimeError(f"Channel {channel.id} was created but bot setup failed: {exc}") from exc
 
