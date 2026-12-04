@@ -20,16 +20,6 @@ class AniWorldHentaiHavenProvider:
     """
 
     BASE_URL = "https://hentaihaven.xxx"
-    # Keep the fallback order explicit and deterministic. Hosting environments
-    # often retain stale ANIWORLD_* variables from older deployments; setdefault()
-    # silently preserved those values and could disable the intended hoster chain.
-    # Keep the chain to the best-supported direct stream extractors. A hoster
-    # fallback only helps when the HentaiHaven episode actually lists that hoster.
-    HOSTER_FALLBACK_ORDER = "VOE,Filemoon,Doodstream,MegaKino"
-    SUPPORTED_HOSTERS = {
-        "VOE", "Filemoon", "Doodstream", "MegaKino", "Gupload",
-        "MoflixClick", "Vidara", "Vidmoly", "Vidoza",
-    }
     _SLUG_RE = re.compile(r"^[A-Za-z0-9-]{1,120}$")
     _KEY_RE = re.compile(r"^hh:([A-Za-z0-9-]{1,120}):([1-9][0-9]{0,2})$")
 
@@ -74,31 +64,93 @@ class AniWorldHentaiHavenProvider:
 
     @classmethod
     def _load_series_sync(cls, value: str, selected_path: str | None = None):
-        # Set these before importing AniWorld: its config module reads process
-        # environment at import time, not when the episode download starts.
-        preferred = os.getenv("HENTAIHAVEN_HOSTER", "VOE").strip()
-        if preferred not in cls.SUPPORTED_HOSTERS:
-            preferred = "VOE"
-        # Assign (rather than setdefault) before importing AniWorld because its
-        # config is read at import time. This overrides stale Heroku variables.
-        os.environ["ANIWORLD_PROVIDER"] = preferred
-        os.environ["ANIWORLD_PROVIDER_FALLBACK_ORDER"] = cls.HOSTER_FALLBACK_ORDER
         HentaiHavenSeries = cls._models()
-        # HentaiHaven is the catalogue, not the video hoster. Start with the
-        # preferred real hoster and let the library try every other available
-        # hoster in the configured order for the same episode.
+        # HentaiHaven is the catalogue and media source. Its player page can
+        # expose an HTML indexableSource, while playable HLS/MP4 URLs come from
+        # HentaiHaven's /api/stream endpoint. Generic AniWorld hoster settings
+        # (VOE/Filemoon/etc.) do not apply to this direct stream model.
         kwargs = {
             "selected_language": "English Sub",
-            "selected_provider": preferred,
+            "selected_provider": "HentaiHaven",
         }
         if selected_path:
             kwargs["selected_path"] = selected_path
-        try:
-            return HentaiHavenSeries(cls._series_url(value), **kwargs)
-        except TypeError:
-            # Older compatible package versions did not expose all optional
-            # constructor arguments. Keep the canonical URL and retry once.
-            return HentaiHavenSeries(cls._series_url(value))
+        return HentaiHavenSeries(cls._series_url(value), **kwargs)
+
+    @staticmethod
+    def _is_html_page_url(value: str) -> bool:
+        parsed = urlparse(str(value or "").strip())
+        return parsed.path.lower().endswith((".html", ".htm"))
+
+    @classmethod
+    def _stream_candidates(cls, episode_model) -> list[str]:
+        """Resolve playable HentaiHaven media URLs, not HTML player/mirror pages."""
+        from aniworld.models.hentaihaven.episode import STREAM_API
+        from aniworld.models.hentai_tv.http import post_response
+
+        player = getattr(episode_model, "_player", {}) or {}
+        candidates: list[str] = []
+
+        def add(value):
+            url = str(value or "").strip()
+            parsed = urlparse(url)
+            if (
+                parsed.scheme in {"http", "https"}
+                and parsed.netloc
+                and not cls._is_html_page_url(url)
+                and url not in candidates
+            ):
+                candidates.append(url)
+
+        # Keep indexableSource only when it looks like actual media. The failing
+        # pages seen in production expose /theme/hnt/.../f_000.html, an HTML
+        # page rather than the HLS/MP4 video URL.
+        add(player.get("indexableSource"))
+
+        api_error = None
+        slug = str(player.get("slug") or "").strip()
+        if slug:
+            try:
+                response = post_response(
+                    STREAM_API,
+                    json={
+                        "slug": slug,
+                        "permalink": player.get("permalink", ""),
+                        "poster": player.get("poster", ""),
+                    },
+                )
+                payload = response.json()
+                data = payload.get("data") or {}
+                # Preserve primary and fallback API order while skipping HTML
+                # pages and duplicate URLs.
+                for field in ("sources", "fallbackSources"):
+                    for row in data.get(field) or []:
+                        add(row.get("src") if isinstance(row, dict) else row)
+            except Exception as exc:
+                api_error = f"{type(exc).__name__}: {exc}"
+
+        if not candidates:
+            detail = f" Stream API error: {api_error}" if api_error else ""
+            if cls._is_html_page_url(player.get("indexableSource", "")):
+                raise ProviderError(
+                    "HentaiHaven exposed an HTML indexableSource instead of a video stream, "
+                    "and its stream API returned no direct media URL." + detail
+                )
+            raise ProviderError(
+                "HentaiHaven did not return a usable direct HLS/MP4 source." + detail
+            )
+        return candidates
+
+    @staticmethod
+    def _enable_single_attempt_download():
+        """Let our source-list fallback try each HentaiHaven URL once."""
+        from aniworld.models.common import common as common_download
+
+        current = getattr(common_download, "SINGLE_ATTEMPT_PROVIDERS", frozenset())
+        common_download.SINGLE_ATTEMPT_PROVIDERS = frozenset(
+            set(current) | {"HentaiHaven"}
+        )
+        return common_download
 
     @classmethod
     def _search_sync(cls, keyword: str, limit: int):
@@ -224,37 +276,57 @@ class AniWorldHentaiHavenProvider:
                 raise
             raise ProviderError(f"HentaiHaven source resolution failed for {key}: {type(exc).__name__}: {exc}") from exc
 
-    @staticmethod
-    def _download_sync(episode: dict) -> Path:
+    @classmethod
+    def _download_sync(cls, episode: dict) -> Path:
         model = episode["episode"]
         output_dir = Path(episode["output_dir"])
         output_dir.mkdir(parents=True, exist_ok=True)
         before = {p.resolve() for p in output_dir.rglob("*") if p.is_file()}
-        # The maintained HentaiHaven model resolves its available hoster(s) and
-        # performs the actual media download. Do not wrap it in same-URL retries.
-        result = model.download()
-        candidates = []
-        if isinstance(result, (str, Path)):
-            candidate = Path(result)
-            if candidate.is_file():
-                candidates.append(candidate)
-        for path in output_dir.rglob("*"):
-            if path.is_file() and path.resolve() not in before and path.suffix.lower() in {".mp4", ".mkv", ".webm", ".ts"}:
-                candidates.append(path)
-        if not candidates:
-            # Some model versions return the output path or store it on the object.
-            for attr in ("download_path", "file_path", "selected_path", "output_path"):
-                value = getattr(model, attr, None)
-                if value:
-                    path = Path(str(value))
-                    if path.is_file() and path.suffix.lower() in {".mp4", ".mkv", ".webm", ".ts"}:
-                        candidates.append(path)
-        if not candidates:
-            raise ProviderError(
-                "HentaiHaven downloader finished without creating a video file. "
-                "Check the selected hoster/source and its availability."
-            )
-        return max(candidates, key=lambda path: path.stat().st_mtime)
+        stream_candidates = cls._stream_candidates(model)
+        common_download = cls._enable_single_attempt_download()
+        failures = []
+
+        for stream_url in stream_candidates:
+            try:
+                # HentaiHavenEpisode.stream_url is a cached_property. Keep the
+                # selected API URL when AniWorld resets provider-resolution
+                # caches; otherwise it silently reverts to indexableSource.
+                model.__dict__["stream_url"] = stream_url
+                model._clear_stream_url_cache = lambda: None
+                model.download()
+
+                output_path = Path(model._episode_path)
+                if output_path.is_file() and output_path.stat().st_size >= 1024:
+                    return output_path
+
+                created = [
+                    path for path in output_dir.rglob("*")
+                    if path.is_file()
+                    and path.resolve() not in before
+                    and path.suffix.lower() in {".mp4", ".mkv", ".webm", ".ts"}
+                    and path.stat().st_size >= 1024
+                ]
+                if created:
+                    return max(created, key=lambda path: path.stat().st_mtime)
+                raise ProviderError(
+                    "HentaiHaven downloader returned without creating a video file."
+                )
+            except Exception as exc:
+                host = urlparse(stream_url).hostname or "unknown host"
+                failures.append(f"{host}: {type(exc).__name__}: {exc}")
+                # The upstream common downloader cleans partial files on error;
+                # call its cleanup defensively before trying the next API URL.
+                try:
+                    common_download._cleanup_episode_download(model)
+                    common_download._remove_episode_dirs(model)
+                except Exception:
+                    pass
+
+        detail = "; ".join(failures[-4:])
+        raise ProviderError(
+            f"All {len(stream_candidates)} direct HentaiHaven source URL(s) failed. "
+            f"Tried API sources in order without repeating the same URL. {detail}"
+        )
 
     async def download(self, episode: dict) -> Path:
         try:
