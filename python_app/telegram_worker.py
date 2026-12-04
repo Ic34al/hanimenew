@@ -721,24 +721,82 @@ class HanimeNewWorker:
                     failed = []
                     for index, item in enumerate(episodes, 1):
                         key = self.provider.episode_key(slug, item["number"])
-                        try:
+                        episode_error = None
+
+                        async def bulk_stage(stage: str):
                             await progress.edit_text(
                                 f"📥 <b>{html.escape(series['title'])}</b>\n"
-                                f"Uploading episode {index}/{len(episodes)}: "
+                                f"Episode {index}/{len(episodes)}: "
                                 f"{html.escape(item['title'])}\n"
+                                f"{html.escape(stage[:220])}\n"
                                 f"Completed: {len(completed)} · Failed: {len(failed)}",
                                 parse_mode=ParseMode.HTML,
                             )
-                            await self.upload_episode(
-                                key,
-                                query.from_user.id,
-                                auto_create=True,
-                                series_hint=slug,
+
+                        # Retry only source-resolution/download failures. Never retry
+                        # Telegram send failures automatically: the media may already
+                        # have been posted, and a blind retry could create duplicates.
+                        for attempt in range(1, 3):
+                            try:
+                                await progress.edit_text(
+                                    f"📥 <b>{html.escape(series['title'])}</b>\n"
+                                    f"Uploading episode {index}/{len(episodes)}: "
+                                    f"{html.escape(item['title'])}\n"
+                                    f"Attempt: {attempt}/2\n"
+                                    f"Completed: {len(completed)} · Failed: {len(failed)}",
+                                    parse_mode=ParseMode.HTML,
+                                )
+                                await self.upload_episode(
+                                    key,
+                                    query.from_user.id,
+                                    auto_create=True,
+                                    series_hint=slug,
+                                    progress=bulk_stage,
+                                )
+                                completed.append(key)
+                                episode_error = None
+                                break
+                            except Exception as exc:
+                                episode_error = exc
+                                LOG.exception(
+                                    "Bulk upload attempt %s/2 failed for %s",
+                                    attempt, key,
+                                )
+                                detail = str(exc)
+                                retryable_source = any(
+                                    marker in detail.lower()
+                                    for marker in (
+                                        "hentaihaven download failed",
+                                        "aniworld hentaihaven source resolution failed",
+                                        "hentaihaven failed to fetch",
+                                        "download failed for all providers",
+                                    )
+                                )
+                                if attempt == 1 and retryable_source:
+                                    await progress.edit_text(
+                                        f"⚠️ <b>{html.escape(series['title'])}</b>\n"
+                                        f"Episode {index}/{len(episodes)} source failed. "
+                                        "Refreshing the source and retrying once…\n"
+                                        f"Completed: {len(completed)} · Failed: {len(failed)}",
+                                        parse_mode=ParseMode.HTML,
+                                    )
+                                    await asyncio.sleep(15)
+                                    continue
+                                break
+
+                        if episode_error is not None:
+                            failed.append(f"{key}: {str(episode_error)[:260]}")
+                            await progress.edit_text(
+                                f"❌ <b>{html.escape(series['title'])}</b>\n"
+                                f"Episode {index}/{len(episodes)} failed:\n"
+                                f"{html.escape(str(episode_error)[:500])}\n"
+                                f"Continuing with the next episode…\n"
+                                f"Completed: {len(completed)} · Failed: {len(failed)}",
+                                parse_mode=ParseMode.HTML,
                             )
-                            completed.append(key)
-                        except Exception as episode_error:
-                            LOG.exception("Bulk upload failed for %s", key)
-                            failed.append(f"{key}: {str(episode_error)[:160]}")
+                        # Avoid hammering the HentaiHaven mirror endpoints between episodes.
+                        if index < len(episodes):
+                            await asyncio.sleep(3)
                     summary = (
                         f"✅ <b>Bulk upload finished</b>\n"
                         f"Title: {html.escape(series['title'])}\n"
