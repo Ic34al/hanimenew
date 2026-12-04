@@ -11,4 +11,4 @@ python-dotenv>=1.0.1
 static-ffmpeg>=3.0,<4
 
 # HentaiHaven search, hoster resolution and episode downloader
-aniworld>=5.8.0,<6
+aniworld>=5.7.0,<6
