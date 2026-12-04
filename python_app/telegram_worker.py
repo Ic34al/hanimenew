@@ -22,7 +22,7 @@ from .media import FFmpeg
 from .uploader import TelegramPublisher
 
 LOG = logging.getLogger("hanimenew")
-WORKER_BUILD = "pyrogram-parsemode-enum-20261204-v4"
+WORKER_BUILD = "bulk-direct-episode-url-20261204-v5"
 KEY_RE = re.compile(r"^hh:([A-Za-z0-9-]{1,80}):([1-9][0-9]{0,2})$")
 
 
