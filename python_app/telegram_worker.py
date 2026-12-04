@@ -22,7 +22,7 @@ from .media import FFmpeg
 from .uploader import TelegramPublisher
 
 LOG = logging.getLogger("hanimenew")
-WORKER_BUILD = "hentaihaven-bulk-singlepass-20261204-v8"
+WORKER_BUILD = "hentaihaven-host-fallback-lock-recovery-20261204-v9"
 KEY_RE = re.compile(r"^hh:([A-Za-z0-9-]{1,80}):([1-9][0-9]{0,2})$")
 
 
@@ -242,6 +242,7 @@ class HanimeNewWorker:
         async with self._active:
             await self.db.claim_job(key, requested_by, force=force)
             workdir = Path(tempfile.mkdtemp(prefix="hanimenew-"))
+            job_finalized = False
             try:
                 await self.db.log(
                     key,
@@ -453,6 +454,7 @@ class HanimeNewWorker:
                 await self.db.finish_job(
                     key, "completed", channelId=destination, fileName=final_video.name
                 )
+                job_finalized = True
                 await report("✅ Episode uploaded successfully.")
                 await self.db.log(
                     key,
@@ -461,10 +463,25 @@ class HanimeNewWorker:
                 )
                 return destination
             except Exception as exc:
-                await self.db.finish_job(key, "failed", error=str(exc)[:1000])
-                await self.db.log(key, "upload_failed", {"error": str(exc)[:500]})
+                try:
+                    await self.db.finish_job(key, "failed", error=str(exc)[:1000])
+                    job_finalized = True
+                    await self.db.log(key, "upload_failed", {"error": str(exc)[:500]})
+                except Exception:
+                    LOG.exception("Could not persist failed upload state for %s", key)
                 raise
             finally:
+                # Cancelled tasks (for example a worker restart during a
+                # download) bypass the ordinary Exception handler. Always close
+                # the lease so the next single/bulk attempt is not blocked.
+                if not job_finalized:
+                    try:
+                        await self.db.finish_job(
+                            key, "failed",
+                            error="Upload task exited before completion (cancelled or interrupted).",
+                        )
+                    except Exception:
+                        LOG.exception("Could not release upload lease for %s", key)
                 shutil.rmtree(workdir, ignore_errors=True)
 
     def _register(self):
