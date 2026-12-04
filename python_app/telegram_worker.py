@@ -122,7 +122,7 @@ class HanimeNewWorker:
             return await self.hapi.resolve(api_match.group(1), api_match.group(2))
         match = re.fullmatch(r"watchhentai:([A-Za-z0-9._-]+)", key)
         if not match:
-            raise ValueError("Use watchhentai:<episode-slug> or hentaiapi:<provider>:<id>.")
+            raise ValueError("WatchHentai only for legacy provider keys; use hentaiapi:<provider>:<id> for the isolated API test adapter.")
         slug = match.group(1)
         provider = "watchhentai"
         if provider == "watchhentai":
