@@ -22,7 +22,7 @@ from .media import FFmpeg
 from .uploader import TelegramPublisher
 
 LOG = logging.getLogger("hanimenew")
-WORKER_BUILD = "hentaihaven-host-fallback-lease-20261204-v12"
+WORKER_BUILD = "mapped-destination-strict-20261204-v3"
 KEY_RE = re.compile(r"^hh:([A-Za-z0-9-]{1,80}):([1-9][0-9]{0,2})$")
 
 
@@ -537,7 +537,11 @@ class HanimeNewWorker:
             await message.reply_text(
                 f"Worker build: {WORKER_BUILD}\n"
                 "Default provider: HentaiHaven only (AniWorld HentaiHaven downloader).\n"
-                "Upload queue: ready.\n" + user_state + "\n" + account_state
+                "Upload queue: ready.\n"
+                "Destination mode: strict saved channel mapping; card, sticker and video use the same verified destination.\n"
+                "Automatic fallback to another channel: disabled.\n"
+                "Run /peercheck hh:<series-slug>:<episode-number> to test mapped-channel visibility, peer resolution and send permission.\n"
+                + user_state + "\n" + account_state
             )
 
         @self.bot.on_message(filters.command("peercheck"))
