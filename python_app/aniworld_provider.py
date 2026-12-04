@@ -252,7 +252,53 @@ class AniWorldHentaiHavenProvider:
                 raise
             raise ProviderError(f"WatchHentai direct MP4 download failed: {type(exc).__name__}: {exc}") from exc
 
-    # Legacy helpers retained so old persisted keys and regression tests remain compatible.
+    # Legacy-only helper kept for existing stored IDs/tests; production worker never calls it.
+    @classmethod
+    def _series_url(cls, value: str) -> str:
+        value = str(value or "").strip()
+        if value.startswith(("http://", "https://")):
+            parsed = urlparse(value)
+            if parsed.hostname not in {"hentaihaven.xxx", "www.hentaihaven.xxx"}:
+                raise ValueError("Expected a HentaiHaven title URL.")
+            match = re.fullmatch(r"/(?:[a-z]{2}/)?watch/([A-Za-z0-9-]+)/?", parsed.path, re.I)
+            if not match:
+                raise ValueError("Expected a HentaiHaven title URL.")
+            slug = match.group(1)
+        else:
+            slug = value
+            if not cls._SLUG_RE.fullmatch(slug):
+                raise ValueError("Invalid legacy slug.")
+        return f"https://hentaihaven.xxx/watch/{slug}/"
+
     @classmethod
     def _resolve_sync(cls, key: str, selected_path: Path, episode_url: str | None = None) -> dict:
-        raise ProviderError("Synchronous AniWorld resolution is disabled; use WatchHentai API resolve().")
+        # Compatibility regression test only. The live worker uses async WatchHentai API.
+        try:
+            from aniworld.models import HentaiHavenSeries
+            series_slug, episode_number = cls.parse_key(key)
+            series = HentaiHavenSeries(
+                cls._series_url(series_slug),
+                selected_path=str(selected_path),
+                selected_language="English Sub",
+                selected_provider="HentaiHaven",
+            )
+            episode = next(
+                (item for item in series.episodes if int(item.episode_number) == episode_number),
+                None,
+            )
+            if episode is None:
+                raise ProviderError(f"Legacy episode {episode_number} was not found.")
+            title = str(episode.series_title or series_slug.replace("-", " ")).strip()
+            fallback = {
+                "title": title,
+                "synopsis": str(episode.description or ""),
+                "poster": str(episode.poster_url or ""),
+                "genres": list(episode.genres or []),
+                "episode_label": f"Episode {episode_number}",
+                "episode_url": str(episode.url),
+            }
+            return {"title": title, "fallback": fallback, "episode": episode}
+        except ProviderError:
+            raise
+        except Exception as exc:
+            raise ProviderError(f"Legacy resolver test failed: {exc}") from exc
