@@ -22,7 +22,7 @@ from .media import FFmpeg
 from .uploader import TelegramPublisher
 
 LOG = logging.getLogger("hanimenew")
-WORKER_BUILD = "bulk-single-pass-series-resolver-20261204-v6"
+WORKER_BUILD = "watchhentai-direct-mp4-20261204-v7"
 KEY_RE = re.compile(r"^hh:([A-Za-z0-9-]{1,80}):([1-9][0-9]{0,2})$")
 
 
@@ -207,11 +207,11 @@ class HanimeNewWorker:
             )
         except Exception as exc:
             raise RuntimeError(
-                f"HentaiHaven download failed for {key}: "
+                f"WatchHentai download failed for {key}: "
                 f"{type(exc).__name__}: {str(exc)[:500]}"
             ) from exc
         if not raw_video.is_file() or raw_video.stat().st_size < 1024:
-            raise RuntimeError("AniWorld returned an empty or missing episode file.")
+            raise RuntimeError("WatchHentai returned an empty or missing MP4 file.")
         return raw_video, initial_resolved
 
     async def upload_episode(
@@ -246,7 +246,7 @@ class HanimeNewWorker:
                 await self.db.log(
                     key,
                     "source_lookup_started",
-                    {"provider": "AniWorld Downloader / HentaiHaven"},
+                    {"provider": "WatchHentai API direct MP4"},
                 )
                 async def report(stage: str):
                     if progress is not None:
@@ -255,7 +255,7 @@ class HanimeNewWorker:
                         except Exception:
                             LOG.warning("Could not update Telegram upload progress message")
 
-                await report("🔎 Resolving the HentaiHaven episode page and video source…")
+                await report("🔎 Resolving the WatchHentai episode and direct MP4 source…")
                 # The upstream scraper performs synchronous network requests in a worker
                 # thread. Bound the wait so a blocked host cannot leave the callback
                 # displaying an endless 'resolving' message.
@@ -507,7 +507,7 @@ class HanimeNewWorker:
                     account_state = f"User account lookup failed: {type(account_error).__name__}."
             await message.reply_text(
                 f"Worker build: {WORKER_BUILD}\n"
-                "Default provider: AniWorld Downloader → HentaiHaven only.\n"
+                "Default provider: WatchHentai API only (direct MP4).\n"
                 "Upload queue: ready.\n" + user_state + "\n" + account_state
             )
 
@@ -599,7 +599,7 @@ class HanimeNewWorker:
             if not self._admin(message):
                 return await message.reply_text("Not authorized.")
             status_message = await message.reply_text(
-                f"🔎 Searching HentaiHaven for <b>{html.escape(query_text)}</b>…",
+                f"🔎 Searching WatchHentai for <b>{html.escape(query_text)}</b>…",
                 parse_mode=ParseMode.HTML,
             )
             try:
@@ -618,11 +618,11 @@ class HanimeNewWorker:
                     )
                 if not buttons:
                     return await status_message.edit_text(
-                        f"No HentaiHaven matches found for <b>{html.escape(query_text)}</b>.",
+                        f"No WatchHentai matches found for <b>{html.escape(query_text)}</b>.",
                         parse_mode=ParseMode.HTML,
                     )
                 await status_message.edit_text(
-                    f"📚 <b>HentaiHaven results:</b> {html.escape(query_text)}\n"
+                    f"📚 <b>WatchHentai results:</b> {html.escape(query_text)}\n"
                     "Choose a title to view its episodes. The selected episode will be "
                     "downloaded with AniWorld Downloader and uploaded to Telegram.",
                     parse_mode=ParseMode.HTML,
@@ -630,7 +630,7 @@ class HanimeNewWorker:
                     disable_web_page_preview=True,
                 )
             except Exception as exc:
-                LOG.exception("AniWorld HentaiHaven /search failed")
+                LOG.exception("WatchHentai /search failed")
                 await status_message.edit_text(
                     f"HentaiHaven search failed: {html.escape(str(exc)[:500])}"
                 )
@@ -643,7 +643,7 @@ class HanimeNewWorker:
                 parts = (query.data or "").split("|", 3)
                 action, provider, token = parts[:3]
                 if provider != "hh":
-                    return await query.answer("Only AniWorld HentaiHaven is enabled.", show_alert=True)
+                    return await query.answer("Only WatchHentai is enabled.", show_alert=True)
                 try:
                     slug = self._series_slug_from_token(token)
                 except ValueError as exc:
@@ -683,7 +683,7 @@ class HanimeNewWorker:
                     episodes = series.get("episodes") or []
                     if not episodes:
                         return await query.answer("This title has no episodes.", show_alert=True)
-                    await query.answer("Starting sequential upload queue…")
+                    await query.answer("Starting sequential WatchHentai upload queue…")
                     progress = await query.message.reply_text(
                         f"📥 Starting all {len(episodes)} episodes of "
                         f"<b>{html.escape(series['title'])}</b>. Uploading sequentially "
@@ -752,7 +752,7 @@ class HanimeNewWorker:
                     key = self.provider.episode_key(slug, episode_number)
                     await query.answer("Starting episode download and upload…")
                     status_message = await query.message.reply_text(
-                        "Resolving HentaiHaven source with AniWorld Downloader, "
+                        "Resolving WatchHentai direct MP4 source, "
                         "downloading, and preparing the Telegram upload…"
                     )
                     async def update_progress(text: str):
@@ -770,7 +770,7 @@ class HanimeNewWorker:
                         parse_mode=ParseMode.HTML,
                     )
             except Exception as exc:
-                LOG.exception("AniWorld HentaiHaven selection failed")
+                LOG.exception("WatchHentai selection failed")
                 if "status_message" in locals():
                     detail = html.escape(str(exc)[:650])
                     try:
@@ -855,7 +855,7 @@ class HanimeNewWorker:
                 self.user = None
                 self.publisher.user = None
         await self.bot.start()
-        LOG.info("Hanime Soul worker started; default media source is AniWorld Downloader HentaiHaven.")
+        LOG.info("Hanime Soul worker started; default media source is WatchHentai API direct MP4.")
         await asyncio.Event().wait()
 
     async def stop(self):
