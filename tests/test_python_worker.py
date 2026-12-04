@@ -382,6 +382,35 @@ class StaleUploadLeaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("$lte", jobs.query["updatedAt"])
         self.assertEqual(jobs.update["$inc"]["attempts"], 1)
 
+    async def test_naive_mongo_utc_timestamp_is_normalized_before_comparison(self):
+        from datetime import datetime, timedelta, timezone
+        from python_app.database import Database
+
+        stale = (datetime.now(timezone.utc) - timedelta(hours=13)).replace(tzinfo=None)
+        jobs = self.FakeJobs({
+            "_id": "job-naive", "slug": "hh:series:naive",
+            "status": "processing", "updatedAt": stale,
+        })
+        db = object.__new__(Database)
+        db.jobs = jobs
+        result = await db.claim_job("hh:series:naive", 123)
+        self.assertEqual(result["status"], "processing")
+        self.assertEqual(jobs.query["status"], "processing")
+
+    async def test_naive_recent_timestamp_is_not_stolen(self):
+        from datetime import datetime, timezone
+        from python_app.database import Database
+
+        recent = datetime.now(timezone.utc).replace(tzinfo=None)
+        jobs = self.FakeJobs({
+            "_id": "job-naive-recent", "slug": "hh:series:naive-recent",
+            "status": "processing", "updatedAt": recent,
+        })
+        db = object.__new__(Database)
+        db.jobs = jobs
+        with self.assertRaisesRegex(RuntimeError, "already being processed"):
+            await db.claim_job("hh:series:naive-recent", 123)
+
     async def test_recent_processing_job_is_not_stolen(self):
         from datetime import datetime, timezone
         from python_app.database import Database
