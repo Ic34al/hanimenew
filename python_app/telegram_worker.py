@@ -22,7 +22,7 @@ from .media import FFmpeg
 from .uploader import TelegramPublisher
 
 LOG = logging.getLogger("hanimenew")
-WORKER_BUILD = "bulk-direct-episode-url-20261204-v5"
+WORKER_BUILD = "bulk-single-pass-series-resolver-20261204-v6"
 KEY_RE = re.compile(r"^hh:([A-Za-z0-9-]{1,80}):([1-9][0-9]{0,2})$")
 
 
@@ -193,53 +193,26 @@ class HanimeNewWorker:
         )
         return sender, wanted, resolved_hash
 
-    async def _download_episode_with_refresh(
-        self, key: str, workdir: Path, initial_resolved: dict, report,
-        episode_url: str | None = None,
+    async def _download_episode_once(
+        self, key: str, initial_resolved: dict,
     ) -> tuple[Path, dict]:
-        """Retry transient HentaiHaven fetch failures using a freshly resolved episode.
+        """Download once through AniWorld's own HentaiHaven resolver.
 
-        AniWorld stream/page URLs can expire or rotate between series listing and
-        download. Never reuse a failed episode object's cached URL on a retry.
+        Re-fetching the same mirror URL cannot repair a blocked/dead upstream
+        page and only delays the queue. Single and bulk uploads share this path.
         """
-        last_error = None
-        resolved = initial_resolved
-        delays = (0, 4, 10)
-        for attempt, delay in enumerate(delays, 1):
-            if delay:
-                await report(
-                    f"⚠️ Episode source fetch failed; refreshing source "
-                    f"(retry {attempt}/3)…"
-                )
-                await asyncio.sleep(delay)
-                try:
-                    resolved = await asyncio.wait_for(
-                        self.provider.resolve(key, workdir, episode_url=episode_url), timeout=150
-                    )
-                except Exception as exc:
-                    last_error = exc
-                    LOG.warning(
-                        "HentaiHaven source refresh %s/3 failed for %s: %s",
-                        attempt, key, type(exc).__name__,
-                    )
-                    continue
-            try:
-                raw_video = await asyncio.wait_for(
-                    self.provider.download(resolved["episode"]), timeout=5400
-                )
-                if not raw_video.is_file() or raw_video.stat().st_size < 1024:
-                    raise RuntimeError("AniWorld returned an empty or missing episode file.")
-                return raw_video, resolved
-            except Exception as exc:
-                last_error = exc
-                LOG.warning(
-                    "HentaiHaven episode download %s/3 failed for %s: %s: %s",
-                    attempt, key, type(exc).__name__, str(exc)[:500],
-                )
-        raise RuntimeError(
-            f"HentaiHaven download failed after 3 fresh-source attempts for {key}: "
-            f"{type(last_error).__name__}: {str(last_error)[:500]}"
-        ) from last_error
+        try:
+            raw_video = await asyncio.wait_for(
+                self.provider.download(initial_resolved["episode"]), timeout=5400
+            )
+        except Exception as exc:
+            raise RuntimeError(
+                f"HentaiHaven download failed for {key}: "
+                f"{type(exc).__name__}: {str(exc)[:500]}"
+            ) from exc
+        if not raw_video.is_file() or raw_video.stat().st_size < 1024:
+            raise RuntimeError("AniWorld returned an empty or missing episode file.")
+        return raw_video, initial_resolved
 
     async def upload_episode(
         self,
@@ -340,9 +313,7 @@ class HanimeNewWorker:
                         LOG.warning("Could not refresh invite link for mapped destination %s", destination)
 
                 await report("📥 Channel is ready. Downloading the episode video and audio…")
-                raw_video, resolved = await self._download_episode_with_refresh(
-                    key, workdir, resolved, report, episode_url=episode_url
-                )
+                raw_video, resolved = await self._download_episode_once(key, resolved)
                 # A refreshed episode object may carry fresher metadata too.
                 meta = self._metadata(resolved["title"], resolved["fallback"])
                 await report("🎞 Download finished. Preparing the Telegram video with FFmpeg…")
@@ -735,57 +706,21 @@ class HanimeNewWorker:
                                 parse_mode=ParseMode.HTML,
                             )
 
-                        # Retry only source-resolution/download failures. Never retry
-                        # Telegram send failures automatically: the media may already
-                        # have been posted, and a blind retry could create duplicates.
-                        for attempt in range(1, 3):
-                            try:
-                                await progress.edit_text(
-                                    f"📥 <b>{html.escape(series['title'])}</b>\n"
-                                    f"Uploading episode {index}/{len(episodes)}: "
-                                    f"{html.escape(item['title'])}\n"
-                                    f"Attempt: {attempt}/2\n"
-                                    f"Completed: {len(completed)} · Failed: {len(failed)}",
-                                    parse_mode=ParseMode.HTML,
-                                )
-                                await self.upload_episode(
-                                    key,
-                                    query.from_user.id,
-                                    auto_create=True,
-                                    series_hint=slug,
-                                    progress=bulk_stage,
-                                    episode_url=item.get("url"),
-                                )
-                                completed.append(key)
-                                episode_error = None
-                                break
-                            except Exception as exc:
-                                episode_error = exc
-                                LOG.exception(
-                                    "Bulk upload attempt %s/2 failed for %s",
-                                    attempt, key,
-                                )
-                                detail = str(exc)
-                                retryable_source = any(
-                                    marker in detail.lower()
-                                    for marker in (
-                                        "hentaihaven download failed",
-                                        "aniworld hentaihaven source resolution failed",
-                                        "hentaihaven failed to fetch",
-                                        "download failed for all providers",
-                                    )
-                                )
-                                if attempt == 1 and retryable_source:
-                                    await progress.edit_text(
-                                        f"⚠️ <b>{html.escape(series['title'])}</b>\n"
-                                        f"Episode {index}/{len(episodes)} source failed. "
-                                        "Refreshing the source and retrying once…\n"
-                                        f"Completed: {len(completed)} · Failed: {len(failed)}",
-                                        parse_mode=ParseMode.HTML,
-                                    )
-                                    await asyncio.sleep(15)
-                                    continue
-                                break
+                        # One attempt per episode. Both entry points now use the
+                        # same canonical series resolver and the same one-pass downloader.
+                        try:
+                            await self.upload_episode(
+                                key,
+                                query.from_user.id,
+                                auto_create=True,
+                                series_hint=slug,
+                                progress=bulk_stage,
+                            )
+                            completed.append(key)
+                            episode_error = None
+                        except Exception as exc:
+                            episode_error = exc
+                            LOG.exception("Bulk upload failed once for %s", key)
 
                         if episode_error is not None:
                             failed.append(f"{key}: {str(episode_error)[:260]}")
