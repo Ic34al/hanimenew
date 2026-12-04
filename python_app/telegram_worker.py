@@ -16,6 +16,7 @@ from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 from .hentaihaven_provider import HentaiHavenProvider
 from .cards import make_episode_card, make_video_thumb
+from .presentation import build_info_caption, build_video_caption
 from .metadata import enrich_metadata
 from .config import Settings
 from .database import Database
@@ -23,7 +24,7 @@ from .media import FFmpeg
 from .uploader import TelegramPublisher
 
 LOG = logging.getLogger("hanimenew")
-WORKER_BUILD = "hentaihaven-hls-doh-pyrogram-20261204-v7-card-brand"
+WORKER_BUILD = "hentaihaven-hls-doh-pyrogram-20261204-v8-mal-poster-synopsis-hh"
 KEY_RE = re.compile(r"^watchhentai:([A-Za-z0-9-]{1,180})$")
 
 
@@ -348,7 +349,8 @@ class HanimeNewWorker:
                 await self.ffmpeg.validate_episode_file(final_video)
 
                 await report("🖼 Preparing episode card and Telegram thumbnail…")
-                poster = meta.get("poster") or meta.get("thumbnail") or ""
+                # Poster art must come from MyAnimeList only; missing MAL art uses the branded card placeholder.
+                poster = meta.get("poster") or ""
                 episode_label = str(
                     resolved.get("fallback", {}).get("episode_label")
                     or "Episode"
@@ -371,19 +373,19 @@ class HanimeNewWorker:
                     workdir / "telegram-thumbnail.jpg",
                     self.ffmpeg.binary or "ffmpeg",
                 )
-                quality = os.getenv("VIDEO_QUALITY", "720")
-                genre_text = html.escape(", ".join(meta.get("genres") or [])[:300]) or "Not available"
-                caption = (
-                    f"<b>{html.escape(str(meta.get('title') or resolved['title']))}</b>\\n"
-                    f"<blockquote>❝ <b>Episode:</b> {html.escape(episode_label)}\\n"
-                    f"<b>Quality:</b> {html.escape(quality)}p\\n"
-                    f"<b>Genres:</b> {genre_text} ❞</blockquote>"
+                info_caption = build_info_caption(
+                    meta,
+                    str(meta.get("title") or resolved["title"]),
+                    episode_label,
                 )
-                sticker = (
-                    os.getenv("PRIORITY_STICKER_ID")
-                    or os.getenv("STICKER_ID")
-                    or "Moldy_Raptor_Hub_by_fStikBot"
+                video_caption = build_video_caption(
+                    meta,
+                    str(meta.get("title") or resolved["title"]),
+                    episode_label,
+                    os.getenv("JOIN_CHANNEL_USERNAME", "Ongoing_Anime_Time"),
                 )
+                # Fixed to the sticker pack requested for this posting sequence.
+                sticker = "Moldy_Raptor_Hub_by_fStikBot"
 
                 # Existing MongoDB mappings may point to channels created by the
                 # user session during an earlier failed attempt. Always prefer that
@@ -424,7 +426,7 @@ class HanimeNewWorker:
 
                 async def post_episode(target: str, sender) -> None:
                     try:
-                        await self.publisher.send_card(target, card, caption, sender=sender)
+                        await self.publisher.send_card(target, card, info_caption, sender=sender)
                     except Exception as exc:
                         LOG.exception("Telegram episode-card send failed: target=%s sender=%s", target, "user" if sender is self.user else "bot")
                         raise RuntimeError(
@@ -435,7 +437,7 @@ class HanimeNewWorker:
                     await post_priority_sticker(target, sender)
                     try:
                         await self.publisher.send_video(
-                            target, final_video, caption, thumb=thumb, as_document=True,
+                            target, final_video, video_caption, thumb=thumb, as_document=True,
                             sender=sender,
                         )
                     except Exception as exc:
