@@ -196,7 +196,7 @@ class HanimeNewWorker:
     async def _download_episode_once(
         self, key: str, initial_resolved: dict,
     ) -> tuple[Path, dict]:
-        """Download once through AniWorld's own HentaiHaven resolver.
+        """Download the direct MP4 selected by the WatchHentai API.
 
         Re-fetching the same mirror URL cannot repair a blocked/dead upstream
         page and only delays the queue. Single and bulk uploads share this path.
@@ -472,7 +472,7 @@ class HanimeNewWorker:
         async def start(_, message):
             await message.reply_text(
                 "Hanime Soul Python/Pyrogram worker.\n"
-                "/search <title> — search HentaiHaven through AniWorld Downloader\n"
+                "/search <title> — search WatchHentai API\n"
                 "/upload hh:<series-slug>:<episode-number> — upload one episode\n"
                 "/resend hh:<series-slug>:<episode-number> — intentionally repost\n"
                 "/map hh:<series-slug>:<episode-number> <channel-id> — map destination\n"
@@ -624,7 +624,7 @@ class HanimeNewWorker:
                 await status_message.edit_text(
                     f"📚 <b>WatchHentai results:</b> {html.escape(query_text)}\n"
                     "Choose a title to view its episodes. The selected episode will be "
-                    "downloaded with AniWorld Downloader and uploaded to Telegram.",
+                    "downloaded from WatchHentai and uploaded to Telegram.",
                     parse_mode=ParseMode.HTML,
                     reply_markup=InlineKeyboardMarkup(buttons),
                     disable_web_page_preview=True,
@@ -632,7 +632,7 @@ class HanimeNewWorker:
             except Exception as exc:
                 LOG.exception("WatchHentai /search failed")
                 await status_message.edit_text(
-                    f"HentaiHaven search failed: {html.escape(str(exc)[:500])}"
+                    f"WatchHentai search failed: {html.escape(str(exc)[:500])}"
                 )
 
         @self.bot.on_callback_query(filters.regex(r"^(series|upload|bulk)\|"))
@@ -732,7 +732,7 @@ class HanimeNewWorker:
                                 f"Completed: {len(completed)} · Failed: {len(failed)}",
                                 parse_mode=ParseMode.HTML,
                             )
-                        # Avoid hammering the HentaiHaven mirror endpoints between episodes.
+                        # Keep a short gap between WatchHentai episodes.
                         if index < len(episodes):
                             await asyncio.sleep(3)
                     summary = (
@@ -800,7 +800,7 @@ class HanimeNewWorker:
                     "Example: /upload hh:overflow:1"
                 )
             status_message = await message.reply_text(
-                "Resolving HentaiHaven with AniWorld Downloader, downloading and preparing upload…"
+                "Resolving WatchHentai direct MP4, downloading and preparing upload…"
             )
             try:
                 destination = await self.upload_episode(key, message.from_user.id)
