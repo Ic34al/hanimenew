@@ -210,6 +210,52 @@ class BulkDownloadSinglePassTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(provider.download_calls, 1)
 
 
+class CanonicalBulkEpisodeResolutionTests(unittest.TestCase):
+    def test_bulk_mirror_url_is_not_used_as_episode_constructor_url(self):
+        import sys
+        import types
+        from pathlib import Path
+        from unittest.mock import patch
+
+        episode = SimpleNamespace(
+            episode_number=1,
+            series_title="Test Series",
+            description="",
+            poster_url="",
+            genres=[],
+            url="https://hentaihaven.xxx/watch/test/episode-1/",
+        )
+        calls = []
+
+        class FakeSeries:
+            def __init__(self, url, **kwargs):
+                calls.append(url)
+                self.episodes = [episode]
+
+        class ForbiddenEpisode:
+            def __init__(self, *args, **kwargs):
+                raise AssertionError("mirror episode URL must not be used directly")
+
+        fake_models = types.ModuleType("aniworld.models")
+        fake_models.HentaiHavenSeries = FakeSeries
+        fake_models.HentaiHavenEpisode = ForbiddenEpisode
+        fake_aniworld = types.ModuleType("aniworld")
+        fake_aniworld.__path__ = []
+
+        with patch.dict(sys.modules, {
+            "aniworld": fake_aniworld,
+            "aniworld.models": fake_models,
+        }):
+            resolved = AniWorldHentaiHavenProvider._resolve_sync(
+                "hh:test:1",
+                Path("/tmp"),
+                episode_url="https://myriver.top/theme/hnt/test/rcu/f",
+            )
+
+        self.assertEqual(calls, ["https://hentaihaven.xxx/watch/test/"])
+        self.assertIs(resolved["episode"], episode)
+
+
 class DefaultProviderTests(unittest.TestCase):
     def test_only_hentaihaven_episode_keys_are_accepted(self):
         self.assertIsNotNone(KEY_RE.fullmatch("hh:overflow:1"))
