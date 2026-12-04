@@ -109,7 +109,7 @@ class HanimeNewWorker:
     async def _prepare_channel_sender(
         self, destination: str, prefer_user: bool, access_hash: int | str | None = None
     ):
-        """Seed Pyrogram's ephemeral peer cache from the durable Mongo mapping."""
+        """Resolve the channel using the active sender account's own peer cache."""
         sender = self.user if prefer_user else self.bot
         if sender is None:
             raise RuntimeError(
@@ -122,41 +122,38 @@ class HanimeNewWorker:
         except (TypeError, ValueError) as exc:
             raise RuntimeError(f"Invalid Telegram channel id in mapping: {destination}") from exc
 
-        # Pyrogram session strings use MemoryStorage, which starts with an empty
-        # peers table on every Heroku process restart. Keeping the channel access
-        # hash only in that cache is therefore not sufficient. Seed it from MongoDB.
-        if access_hash is not None:
-            await sender.storage.update_peers(
-                [(wanted, int(access_hash), "channel", None, None)]
-            )
-            peer = await sender.storage.get_peer_by_id(wanted)
-            LOG.info(
-                "Telegram channel peer restored from Mongo: chat_id=%s session=%s",
-                wanted, "user" if sender is self.user else "bot",
-            )
-            return sender, wanted, int(peer.access_hash)
-
-        # Backwards compatibility for channel mappings created before accessHash
-        # was stored. get_dialogs() fetches raw channel objects and Pyrofork caches
-        # their access hashes as part of Client.invoke().
+        # Telegram access hashes are account-specific. Never seed one account's
+        # peer cache with a hash persisted by another account that created the
+        # channel. Refresh dialogs using THIS active sender, then read the hash
+        # Pyrogram stored for that same account.
         try:
             async for dialog in sender.get_dialogs():
                 chat = dialog.chat
-                if chat and chat.id == wanted:
+                if chat and int(chat.id) == wanted:
                     peer = await sender.storage.get_peer_by_id(wanted)
+                    resolved_hash = int(peer.access_hash)
                     LOG.info(
-                        "Telegram channel peer recovered from dialogs: chat_id=%s session=%s",
+                        "Telegram channel peer resolved from active account dialogs: "
+                        "chat_id=%s session=%s persisted_hash_ignored=%s",
                         wanted, "user" if sender is self.user else "bot",
+                        access_hash is not None,
                     )
-                    return sender, wanted, int(peer.access_hash)
-        except Exception:
-            LOG.exception("Could not refresh Telegram dialogs for destination %s", wanted)
+                    return sender, wanted, resolved_hash
+        except Exception as exc:
+            LOG.exception(
+                "Could not refresh Telegram dialogs for destination %s", wanted
+            )
+            raise RuntimeError(
+                f"Could not refresh this Telegram session's channel list for {wanted}. "
+                "Check that TELEGRAM_USER_SESSION is connected and can open the channel."
+            ) from exc
 
         raise RuntimeError(
-            f"Telegram channel {wanted} is saved in MongoDB but this account cannot resolve "
-            "its peer/access hash. The user session must be the same Telegram account that "
-            "created or joined this channel. Run the channel repair command after updating "
-            "the session, or create a fresh dedicated channel."
+            f"Telegram channel {wanted} exists in MongoDB but is not present in the "
+            "active sender account's dialogs. The account in TELEGRAM_USER_SESSION must "
+            "be a member of this channel. Open the channel with that account, then retry. "
+            "The MongoDB accessHash is intentionally ignored because it may belong to "
+            "the account that originally created the channel."
         )
 
     async def upload_episode(
