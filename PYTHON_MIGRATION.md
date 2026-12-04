@@ -4,14 +4,14 @@
 
 Work is isolated on migration/python-pyrogram. The existing production TypeScript worker and its deployment entry points remain unchanged. Do not deploy this branch until provider and Telegram integration tests have passed with the real deployment configuration.
 
-## Active provider: AniWorld Downloader → HentaiHaven only
+## Active provider: WatchHentai API only
 
-The Python worker uses the aniworld Python package, pinned to 5.7.0, and its HentaiHaven backend as the only active media provider.
+The Python worker uses the WatchHentai scraping API (`WATCHHENTAI_API_BASE_URL`, default `https://watchhentai-api.vercel.app/api`) as its only active media provider. The previous AniWorld/HentaiHaven mirror resolver is no longer used.
 
-- /search <title> searches HentaiHaven through aniworld.search.query_hentaihaven.
-- Selecting a title lists its episodes using HentaiHavenSeries.
-- Selecting an episode resolves and downloads it using the upstream HentaiHaven episode model.
-- The upstream downloader handles its HLS stream, separate audio rendition, retry logic, and optional English WebVTT subtitle muxing.
+- /search <title> searches WatchHentai via `/api/search?q=...`.
+- Selecting a title lists episodes via `/api/series/:slug`.
+- Selecting an episode resolves `/api/watch/:episode-slug`, selects a direct MP4 source, and downloads media bytes to the episode work directory.
+- The worker rejects embed pages, HTML, and non-MP4 responses; it does not send webpage URLs to FFmpeg. A failing upstream CDN response is reported once rather than retrying the same broken URL.
 - The worker then validates/remuxes or encodes the file with FFmpeg and uploads it through Pyrogram.
 - Selecting an episode creates a dedicated Telegram channel when no channel mapping exists; all episodes in that series are mapped to the same channel.
 - Bulk upload processes episodes sequentially and reuses that channel.
@@ -21,7 +21,7 @@ No separate AniWorld HTTP service, API key, or base URL is required. AniWorld Do
 
 ## Removed from the active Python worker
 
-The WatchHentai adapter, the separate mdtahseen7/HENTAI_API adapter, the previous standalone HentaiHaven scraper, Hanime-specific extractor, and MyAnimeList enrichment are no longer imported or exposed by the Python worker. The Python migration branch accepts only hh:<series-slug>:<episode-number> episode keys.
+The worker retains the existing `hh:<series-slug>:<episode-number>` internal key format so saved callback IDs and MongoDB mappings remain compatible, but those keys now resolve through WatchHentai. The separate mdtahseen7/HENTAI_API adapter is not active.
 
 The existing TypeScript source tree and production worker were not changed. This change covers interactive search and upload; the RSS scheduler is retained but RSS auto-upload is not yet connected to this worker.
 
@@ -40,16 +40,16 @@ For automatic dedicated-channel creation and larger MTProto uploads:
 
 Optional:
 - MAIN_CHANNEL — destination for manual uploads without an episode mapping.
-- VIDEO_QUALITY — output height; defaults to 720.
+- WATCHHENTAI_API_BASE_URL — optional deployed WatchHentai API base URL; defaults to `https://watchhentai-api.vercel.app/api`.\n- VIDEO_QUALITY — preferred source/output height; defaults to 720.
 - FFMPEG_THREADS — encoding threads; defaults to 2.
 - PRIORITY_STICKER_ID / STICKER_ID — sticker configuration.
 - TELEGRAM_CLOUD_UPLOAD_LIMIT_BYTES — threshold for using the user session; defaults to about 48 MiB.
 
-The AniWorld Downloader package requires Python 3.11 or newer and FFmpeg for video downloads. Ensure FFmpeg is available in the deployment image/build environment.
+Python 3.11 or newer and FFmpeg are required for media processing. The WatchHentai API and its direct MP4 CDN must be reachable from the worker dyno.
 
 ## Verification limits
 
-The GitHub Actions workflow checks Python compilation, imports, and offline unit tests. Those checks do not prove that HentaiHaven is reachable from the hosting provider, that a particular episode has a working stream, that FFmpeg can download it from that host, or that Telegram credentials and channel permissions are valid. A real test episode and private Telegram test channel are still required before claiming live upload success.
+The GitHub Actions workflow checks Python compilation, imports, and offline unit tests. Those checks do not prove that WatchHentai API or a particular MP4 CDN is reachable from the hosting provider, or that Telegram credentials and channel permissions are valid. A real test episode and private Telegram test channel are still required before claiming live upload success.
 
 ## Run in an isolated environment
 
