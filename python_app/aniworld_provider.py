@@ -195,6 +195,7 @@ class AniWorldHentaiHavenProvider:
             "thumbnail": str(watch.get("thumbnail") or row.get("thumbnail") or series.get("poster") or ""),
             "series": series,
             "episode_number": episode_number,
+            "output_dir": str(selected_path),
             "quality": str(selected.get("label") or "source"),
         }
         fallback = {
@@ -213,9 +214,9 @@ class AniWorldHentaiHavenProvider:
         url = str(episode.get("download_url") or "")
         if not url.startswith("https://"):
             raise ProviderError("WatchHentai did not provide a valid HTTPS MP4 URL.")
-        output_dir = Path(os.getenv("HANIME_DOWNLOAD_DIR", "/tmp"))
+        output_dir = Path(str(episode.get("output_dir") or os.getenv("HANIME_DOWNLOAD_DIR", "/tmp")))
         output_dir.mkdir(parents=True, exist_ok=True)
-        target = output_dir / f"watchhentai-{episode['episode_number']}-{asyncio.get_running_loop().time_ns() if hasattr(asyncio.get_running_loop(), 'time_ns') else id(episode)}.mp4"
+        target = output_dir / f"watchhentai-episode-{episode['episode_number']}.mp4"
         timeout = aiohttp.ClientTimeout(total=5400, connect=30, sock_read=120)
         headers = {
             "User-Agent": "Mozilla/5.0 (compatible; HanimeSoul/1.0)",
