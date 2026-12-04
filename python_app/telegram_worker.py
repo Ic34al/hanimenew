@@ -721,7 +721,7 @@ class HanimeNewWorker:
                         progress=update_progress,
                     )
                     await status_message.edit_text(
-                        f"✅ Upload completed. Destination: <code>{html.escape(destination)}</code>",
+                        f"✅ Upload completed. Destination: <code>{html.escape(str(destination))}</code>",
                         parse_mode=ParseMode.HTML,
                     )
             except Exception as exc:
@@ -760,7 +760,7 @@ class HanimeNewWorker:
             try:
                 destination = await self.upload_episode(key, message.from_user.id)
                 await status_message.edit_text(
-                    f"Upload completed. Destination: <code>{html.escape(destination)}</code>",
+                    f"Upload completed. Destination: <code>{html.escape(str(destination))}</code>",
                     parse_mode=ParseMode.HTML,
                 )
             except Exception as exc:
