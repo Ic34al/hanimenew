@@ -291,14 +291,14 @@ class CanonicalBulkEpisodeResolutionTests(unittest.TestCase):
                 Path("/tmp"),
                 episode_url="https://myriver.top/theme/hnt/test/rcu/f",
             )
+            self.assertEqual(__import__("os").environ["ANIWORLD_PROVIDER"], "VOE")
+            self.assertEqual(
+                __import__("os").environ["ANIWORLD_PROVIDER_FALLBACK_ORDER"],
+                "VOE,Filemoon,Doodstream",
+            )
 
         self.assertEqual(calls, ["https://hentaihaven.xxx/watch/test/"])
         self.assertEqual(constructor_kwargs[0]["selected_provider"], "VOE")
-        self.assertEqual(__import__("os").environ["ANIWORLD_PROVIDER"], "VOE")
-        self.assertEqual(
-            __import__("os").environ["ANIWORLD_PROVIDER_FALLBACK_ORDER"],
-            "VOE,Filemoon,Doodstream",
-        )
         self.assertIs(resolved["episode"], episode)
 
 
