@@ -1,4 +1,4 @@
-# Python migration runtime. AniWorld Downloader supplies the only active media provider.
+# Python migration runtime. WatchHentai API supplies direct MP4 media sources.
 pyrofork>=2.2.0
 tgcrypto>=1.2.5
 motor>=3.6.0
@@ -8,5 +8,4 @@ Pillow>=10.4.0
 feedparser>=6.0.11
 APScheduler>=3.10.4,<4
 python-dotenv>=1.0.1
-aniworld==5.7.0
 static-ffmpeg>=3.0,<4
