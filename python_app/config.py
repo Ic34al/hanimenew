@@ -32,6 +32,7 @@ class Settings:
     main_channel: str = os.getenv("MAIN_CHANNEL", "").strip()
     log_channel: str = os.getenv("LOG_CHANNEL_ID", os.getenv("LOG_CHANNEL", "")).strip()
     watchhentai_api: str = os.getenv("WATCHHENTAI_API_BASE", "https://watchhentai-api.vercel.app/api").rstrip("/")
+    hentai_api_base: str = os.getenv("HENTAI_API_BASE_URL", "").strip().rstrip("/")
     mal_client_id: str = os.getenv("MAL_CLIENT_ID", os.getenv("MYANIMELIST_CLIENT_ID", os.getenv("MAL_API_CLIENT_ID", ""))).strip()
     max_video_bytes: int = _int(("TELEGRAM_MAX_VIDEO_BYTES",), 1900 * 1024 * 1024)
     cloud_upload_limit: int = _int(("TELEGRAM_CLOUD_UPLOAD_LIMIT_BYTES",), 48 * 1024 * 1024)

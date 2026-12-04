@@ -20,9 +20,10 @@ from .media import download_video, download_hanime_video, FFmpeg
 from .cards import make_episode_card, make_video_thumb
 from .uploader import TelegramPublisher
 from .hentai_haven import HentaiHavenProvider
+from .hentai_api import HentaiApiProvider
 
 LOG = logging.getLogger("hanimenew")
-KEY_RE = re.compile(r"^watchhentai:([A-Za-z0-9._-]+)$")
+KEY_RE = re.compile(r"^(?:watchhentai:([A-Za-z0-9._-]+)|hentaiapi:(hanime|hh|hentaitv|hentaicity|oppai):([A-Za-z0-9._-]+))$")
 
 
 
@@ -76,6 +77,7 @@ class HanimeNewWorker:
                 )
         self.db = Database(settings.mongo_url)
         self.wh = WatchHentaiProvider(settings.watchhentai_api)
+        self.hapi = HentaiApiProvider(settings.hentai_api_base)
         self.hanime = HanimeProvider()
         self.hh = HentaiHavenProvider()
         self.mal = MyAnimeListProvider(settings.mal_client_id)
@@ -115,9 +117,12 @@ class HanimeNewWorker:
         return meta
 
     async def _resolve(self, key: str) -> dict:
-        match = KEY_RE.fullmatch(key)
+        api_match = re.fullmatch(r"hentaiapi:(hanime|hh|hentaitv|hentaicity|oppai):([A-Za-z0-9._-]+)", key)
+        if api_match:
+            return await self.hapi.resolve(api_match.group(1), api_match.group(2))
+        match = re.fullmatch(r"watchhentai:([A-Za-z0-9._-]+)", key)
         if not match:
-            raise ValueError("WatchHentai only: use watchhentai:<episode-slug>.")
+            raise ValueError("Use watchhentai:<episode-slug> or hentaiapi:<provider>:<id>.")
         slug = match.group(1)
         provider = "watchhentai"
         if provider == "watchhentai":
@@ -686,6 +691,25 @@ class HanimeNewWorker:
             except Exception as exc:
                 await self._reply_error(message, "WatchHentai search", exc)
 
+        @self.bot.on_message(filters.command("hapisearch"))
+        async def hapisearch(_, message):
+            if not self._admin(message):
+                return await message.reply_text("Not authorized.")
+            args = message.command[1:]
+            if len(args) < 2:
+                return await message.reply_text("Usage: /hapisearch <hanime|hh|hentaitv|oppai> <title>")
+            provider, query = args[0].lower(), " ".join(args[1:]).strip()
+            try:
+                rows = await self.hapi.search(provider, query)
+                if not rows:
+                    return await message.reply_text("HENTAI_API returned no search matches.")
+                lines = [f"{i}. {html.escape(row['title'])}\\n/upload hentaiapi:{provider}:{row['id']}"
+                         for i,row in enumerate(rows[:10],1)]
+                await message.reply_text("<b>HENTAI_API test results</b>\\n\\n" + "\\n\\n".join(lines),
+                                         parse_mode=ParseMode.HTML, disable_web_page_preview=True)
+            except Exception as exc:
+                await self._reply_error(message, "HENTAI_API search", exc)
+
         @self.bot.on_message(filters.command("hhseries"))
         async def hhseries(_, message):
             if not self._admin(message): return await message.reply_text("Not authorized.")
@@ -749,7 +773,7 @@ class HanimeNewWorker:
         async def upload(_, message):
             if not self._admin(message): return await message.reply_text("Not authorized.")
             key = " ".join(message.command[1:]).strip()
-            if not KEY_RE.fullmatch(key): return await message.reply_text("Usage: /upload watchhentai:<episode-slug>, hanime:<video-slug> or hh:<series-slug>/<episode-slug>")
+            if not KEY_RE.fullmatch(key): return await message.reply_text("Usage: /upload watchhentai:<episode-slug> or hentaiapi:<provider>:<id>")
             status_msg = await message.reply_text("Resolving H-anime source, checking MAL metadata, downloading and preparing the episode…")
             try:
                 destination = await self.upload_episode(key, message.from_user.id)
@@ -761,7 +785,7 @@ class HanimeNewWorker:
         async def resend(_, message):
             if not self._admin(message): return await message.reply_text("Not authorized.")
             key = " ".join(message.command[1:]).strip()
-            if not KEY_RE.fullmatch(key): return await message.reply_text("Usage: /resend watchhentai:<episode-slug> or /resend hanime:<video-slug>")
+            if not KEY_RE.fullmatch(key): return await message.reply_text("Usage: /resend watchhentai:<episode-slug> or hentaiapi:<provider>:<id>")
             try:
                 destination = await self.upload_episode(key, message.from_user.id, force=True)
                 await message.reply_text(f"Intentional resend completed to {destination}.")
@@ -772,7 +796,7 @@ class HanimeNewWorker:
         async def map_channel(_, message):
             if not self._admin(message): return await message.reply_text("Not authorized.")
             args = message.command[1:]
-            if len(args) != 2 or not KEY_RE.fullmatch(args[0]): return await message.reply_text("Usage: /map <watchhentai:slug|hanime:slug> <channel-id>")
+            if len(args) != 2 or not KEY_RE.fullmatch(args[0]): return await message.reply_text("Usage: /map <watchhentai:slug|hentaiapi:provider:id> <channel-id>")
             try:
                 await self.db.save_mapping(args[0], args[1])
                 await message.reply_text("Episode destination mapping saved.")
