@@ -20,6 +20,17 @@ class AniWorldHentaiHavenProvider:
     """
 
     BASE_URL = "https://hentaihaven.xxx"
+    # Keep the fallback order explicit and deterministic. Hosting environments
+    # often retain stale ANIWORLD_* variables from older deployments; setdefault()
+    # silently preserved those values and could disable the intended hoster chain.
+    HOSTER_FALLBACK_ORDER = (
+        "VOE,Filemoon,Doodstream,MegaKino,Gupload,"
+        "MoflixClick,Vidara,Vidmoly,Vidoza"
+    )
+    SUPPORTED_HOSTERS = {
+        "VOE", "Filemoon", "Doodstream", "MegaKino", "Gupload",
+        "MoflixClick", "Vidara", "Vidmoly", "Vidoza",
+    }
     _SLUG_RE = re.compile(r"^[A-Za-z0-9-]{1,120}$")
     _KEY_RE = re.compile(r"^hh:([A-Za-z0-9-]{1,120}):([1-9][0-9]{0,2})$")
 
@@ -66,18 +77,20 @@ class AniWorldHentaiHavenProvider:
     def _load_series_sync(cls, value: str, selected_path: str | None = None):
         # Set these before importing AniWorld: its config module reads process
         # environment at import time, not when the episode download starts.
-        os.environ.setdefault("ANIWORLD_PROVIDER", os.getenv("HENTAIHAVEN_HOSTER", "VOE"))
-        os.environ.setdefault(
-            "ANIWORLD_PROVIDER_FALLBACK_ORDER",
-            "VOE,Filemoon,Doodstream,MegaKino,Gupload,Vidara,Vidmoly,Vidoza",
-        )
+        preferred = os.getenv("HENTAIHAVEN_HOSTER", "VOE").strip()
+        if preferred not in cls.SUPPORTED_HOSTERS:
+            preferred = "VOE"
+        # Assign (rather than setdefault) before importing AniWorld because its
+        # config is read at import time. This overrides stale Heroku variables.
+        os.environ["ANIWORLD_PROVIDER"] = preferred
+        os.environ["ANIWORLD_PROVIDER_FALLBACK_ORDER"] = cls.HOSTER_FALLBACK_ORDER
         HentaiHavenSeries = cls._models()
-        # HentaiHaven is the catalogue/source site, not a stream hoster.
-        # Select a real hoster and let AniWorld try the configured fallback
-        # order for this same episode if the preferred hoster is unavailable.
+        # HentaiHaven is the catalogue, not the video hoster. Start with the
+        # preferred real hoster and let the library try every other available
+        # hoster in the configured order for the same episode.
         kwargs = {
             "selected_language": "English Sub",
-            "selected_provider": os.getenv("HENTAIHAVEN_HOSTER", "VOE"),
+            "selected_provider": preferred,
         }
         if selected_path:
             kwargs["selected_path"] = selected_path
