@@ -335,9 +335,7 @@ class HentaiHavenFallbackConfigurationTests(unittest.TestCase):
 
         self.assertEqual(observed["provider"], "VOE")
         self.assertEqual(observed["selected_provider"], "VOE")
-        self.assertIn("Filemoon", observed["fallback"])
-        self.assertIn("Doodstream", observed["fallback"])
-        self.assertIn("MoflixClick", observed["fallback"])
+        self.assertEqual(observed["fallback"], "VOE,Filemoon,Doodstream,MegaKino")
         self.assertNotIn("DeadHost", observed["fallback"])
 
 
