@@ -158,6 +158,7 @@ class HanimeNewWorker:
                 # Create and map the destination immediately after metadata/source
                 # resolution, not after a potentially long video download/encode.
                 invite_link = (mapping or {}).get("inviteLink") or ""
+                created_by_user = False
                 if not destination:
                     await report("🛠 Creating your dedicated Telegram channel and adding the bot…")
                     created = await asyncio.wait_for(
@@ -170,6 +171,7 @@ class HanimeNewWorker:
                     )
                     destination = created["channel_id"]
                     invite_link = created["invite_link"]
+                    created_by_user = True
                     await self.db.save_mapping(key, destination, invite_link=invite_link)
                     await self.db.log(
                         key, "dedicated_channel_created", {"channelId": destination}
@@ -241,27 +243,36 @@ class HanimeNewWorker:
                     or "Moldy_Raptor_Hub_by_fStikBot"
                 )
 
+                # A freshly-created private channel is already in the user
+                # session's peer database, but the bot's independent Pyrogram
+                # session may not know its channel access hash yet. Post through
+                # the creating user session for that new channel to avoid
+                # PEER_ID_INVALID from the bot session.
+                channel_sender = self.user if created_by_user else self.bot
+                if channel_sender is None:
+                    raise RuntimeError("No Telegram client is available for the destination channel.")
+
                 async def post_priority_sticker(target: str) -> None:
                     try:
                         if sticker.startswith("Moldy_Raptor_Hub_by_fStikBot"):
-                            sticker_set = await self.bot.get_sticker_set(
+                            sticker_set = await channel_sender.get_sticker_set(
                                 "Moldy_Raptor_Hub_by_fStikBot"
                             )
                             if not sticker_set.stickers:
                                 raise RuntimeError("Configured sticker pack is empty.")
-                            await self.bot.send_sticker(
+                            await channel_sender.send_sticker(
                                 target, sticker_set.stickers[0].file_id
                             )
                         else:
-                            await self.bot.send_sticker(target, sticker)
+                            await channel_sender.send_sticker(target, sticker)
                     except Exception:
                         LOG.exception("Priority sticker send failed; upload will continue")
 
-                async def post_episode(target: str) -> None:
-                    await self.publisher.send_card(target, card, caption)
+                async def post_episode(target: str, sender) -> None:
+                    await self.publisher.send_card(target, card, caption, sender=sender)
                     await post_priority_sticker(target)
                     if invite_link:
-                        await self.bot.send_message(
+                        await sender.send_message(
                             target,
                             f"<b>Join {html.escape(str(meta.get('title') or resolved['title']))} channel</b>",
                             parse_mode=ParseMode.HTML,
@@ -271,13 +282,14 @@ class HanimeNewWorker:
                             disable_web_page_preview=True,
                         )
                     await self.publisher.send_video(
-                        target, final_video, caption, thumb=thumb, as_document=True
+                        target, final_video, caption, thumb=thumb, as_document=True,
+                        sender=sender,
                     )
                     await post_priority_sticker(target)
 
                 await report("🚀 Uploading episode card and video to the new Telegram channel…")
                 try:
-                    await post_episode(destination)
+                    await post_episode(destination, channel_sender)
                 except Exception:
                     if not self.settings.main_channel or destination == self.settings.main_channel:
                         raise
@@ -288,7 +300,7 @@ class HanimeNewWorker:
                         {"from": destination, "to": self.settings.main_channel},
                     )
                     destination = self.settings.main_channel
-                    await post_episode(destination)
+                    await post_episode(destination, self.bot)
 
                 await self.db.finish_job(
                     key, "completed", channelId=destination, fileName=final_video.name
