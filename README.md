@@ -69,6 +69,7 @@ TELEGRAM_ADMIN_IDS=123456789 # Required for Telegram worker
 TELEGRAM_USER_API_ID=your_api_id
 TELEGRAM_USER_API_HASH=your_api_hash
 TELEGRAM_USER_SESSION=your_pyrogram_session_string
+MAL_CLIENT_ID=your_myanimelist_client_id # Optional: fill missing synopsis, poster and metadata from MyAnimeList API v2
 # HentaiHaven is the primary upload provider
 HENTAIHAVEN_API_BASE=https://haven.reyamika.eu.cc/api
 # Optional legacy WatchHentai catalogue compatibility only
