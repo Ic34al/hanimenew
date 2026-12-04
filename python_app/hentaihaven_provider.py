@@ -113,11 +113,26 @@ class HentaiHavenProvider:
                 if slug in seen:
                     continue
                 seen.add(slug)
+                title = str(row.get("title") or slug.replace("-", " ").title()).strip()
                 results.append({
                     "slug": slug,
-                    "title": str(row.get("title") or slug.replace("-", " ").title()).strip(),
+                    "title": title,
                     "poster": str(row.get("poster") or row.get("poster_url") or ""),
                 })
+            # Exact title matches must outrank related titles. Without this,
+            # searching "Overflow" can put "Overflow Hentai" (one episode)
+            # ahead of the exact "Overflow" series (eight episodes).
+            normalized_query = " ".join(query.casefold().split())
+            def relevance(item):
+                normalized_title = " ".join(item["title"].casefold().split())
+                if normalized_title == normalized_query:
+                    return (0, len(normalized_title))
+                if normalized_title.startswith(normalized_query + " "):
+                    return (1, len(normalized_title))
+                if normalized_query in normalized_title:
+                    return (2, len(normalized_title))
+                return (3, len(normalized_title))
+            results.sort(key=relevance)
             return results
         try:
             return await asyncio.wait_for(asyncio.to_thread(run), timeout=45)
