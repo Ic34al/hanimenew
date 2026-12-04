@@ -157,84 +157,57 @@ class ParseModeUploadTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(kwargs["parse_mode"], ParseMode.HTML)
 
 
-class BulkDownloadRetryTests(unittest.IsolatedAsyncioTestCase):
-    async def test_download_retries_with_fresh_episode_resolution(self):
+class BulkDownloadSinglePassTests(unittest.IsolatedAsyncioTestCase):
+    async def test_download_is_attempted_once_without_refresh(self):
         import tempfile
-        from pathlib import Path
 
         class FakeProvider:
             def __init__(self):
-                self.resolve_calls = 0
                 self.download_calls = 0
-
-            async def resolve(self, key, workdir, episode_url=None):
-                self.resolve_calls += 1
-                return {
-                    "episode": object(),
-                    "title": "Test Series",
-                    "fallback": {"episode_label": "Episode 1"},
-                }
 
             async def download(self, episode):
                 self.download_calls += 1
-                if self.download_calls < 3:
-                    raise RuntimeError("temporary source fetch failure")
-                target = Path(workdir) / "episode.mkv"
-                target.write_bytes(b"x" * 2048)
-                return target
+                raise RuntimeError("source mirror fetch failed")
 
         with tempfile.TemporaryDirectory() as folder:
-            workdir = Path(folder)
             provider = FakeProvider()
             worker = object.__new__(
                 __import__("python_app.telegram_worker", fromlist=["HanimeNewWorker"]).HanimeNewWorker
             )
             worker.provider = provider
-            async def report(_stage):
-                return None
+            with self.assertRaisesRegex(RuntimeError, "HentaiHaven download failed"):
+                await worker._download_episode_once(
+                    "hh:test-series:1", {"episode": object()}
+                )
+            self.assertEqual(provider.download_calls, 1)
 
-            initial = {
-                "episode": object(),
-                "title": "Test Series",
-                "fallback": {"episode_label": "Episode 1"},
-            }
-            path, refreshed = await worker._download_episode_with_refresh(
-                "hh:test-series:1", workdir, initial, report
-            )
-            self.assertTrue(path.is_file())
-            self.assertEqual(provider.download_calls, 3)
-            self.assertEqual(provider.resolve_calls, 2)
-            self.assertEqual(refreshed["title"], "Test Series")
-
-    async def test_download_reports_final_error_after_all_attempts(self):
+    async def test_download_returns_valid_file_on_first_attempt(self):
         import tempfile
         from pathlib import Path
 
         class FakeProvider:
-            def __init__(self):
-                self.resolve_calls = 0
-
-            async def resolve(self, key, workdir, episode_url=None):
-                self.resolve_calls += 1
-                return {"episode": object(), "title": "Test", "fallback": {}}
+            def __init__(self, target):
+                self.target = target
+                self.download_calls = 0
 
             async def download(self, episode):
-                raise RuntimeError("source host unavailable")
+                self.download_calls += 1
+                self.target.write_bytes(b"x" * 2048)
+                return self.target
 
         with tempfile.TemporaryDirectory() as folder:
-            provider = FakeProvider()
+            target = Path(folder) / "episode.mkv"
+            provider = FakeProvider(target)
             worker = object.__new__(
                 __import__("python_app.telegram_worker", fromlist=["HanimeNewWorker"]).HanimeNewWorker
             )
             worker.provider = provider
-            async def report(_stage):
-                return None
-            initial = {"episode": object(), "title": "Test", "fallback": {}}
-            with self.assertRaisesRegex(RuntimeError, "after 3 fresh-source attempts"):
-                await worker._download_episode_with_refresh(
-                    "hh:test-series:1", Path(folder), initial, report
-                )
-            self.assertEqual(provider.resolve_calls, 2)
+            path, resolved = await worker._download_episode_once(
+                "hh:test-series:1", {"episode": object(), "title": "Test"}
+            )
+            self.assertEqual(path, target)
+            self.assertEqual(resolved["title"], "Test")
+            self.assertEqual(provider.download_calls, 1)
 
 
 class DefaultProviderTests(unittest.TestCase):
