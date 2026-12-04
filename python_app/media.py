@@ -139,7 +139,7 @@ class FFmpeg:
         heights = {"1080": 1080, "720": 720, "480": 480, "360": 360, "240": 240, "144": 144}
         widths = {"1080": 1920, "720": 1280, "480": 854, "360": 640, "240": 426, "144": 256}
         if quality not in heights:
-            raise MediaError("Unsupported HANIME_QUALITY; use 1080, 720, 480, 360, 240 or 144.")
+            raise MediaError("Unsupported VIDEO_QUALITY; use 1080, 720, 480, 360, 240 or 144.")
         info = await self.probe(source)
         video_stream = next(x for x in info["streams"] if x.get("codec_type") == "video")
         source_height = int(video_stream.get("height") or 0)
