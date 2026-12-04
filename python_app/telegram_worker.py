@@ -193,6 +193,53 @@ class HanimeNewWorker:
         )
         return sender, wanted, resolved_hash
 
+    async def _download_episode_with_refresh(
+        self, key: str, workdir: Path, initial_resolved: dict, report
+    ) -> tuple[Path, dict]:
+        """Retry transient HentaiHaven fetch failures using a freshly resolved episode.
+
+        AniWorld stream/page URLs can expire or rotate between series listing and
+        download. Never reuse a failed episode object's cached URL on a retry.
+        """
+        last_error = None
+        resolved = initial_resolved
+        delays = (0, 4, 10)
+        for attempt, delay in enumerate(delays, 1):
+            if delay:
+                await report(
+                    f"⚠️ Episode source fetch failed; refreshing source "
+                    f"(retry {attempt}/3)…"
+                )
+                await asyncio.sleep(delay)
+                try:
+                    resolved = await asyncio.wait_for(
+                        self.provider.resolve(key, workdir), timeout=150
+                    )
+                except Exception as exc:
+                    last_error = exc
+                    LOG.warning(
+                        "HentaiHaven source refresh %s/3 failed for %s: %s",
+                        attempt, key, type(exc).__name__,
+                    )
+                    continue
+            try:
+                raw_video = await asyncio.wait_for(
+                    self.provider.download(resolved["episode"]), timeout=5400
+                )
+                if not raw_video.is_file() or raw_video.stat().st_size < 1024:
+                    raise RuntimeError("AniWorld returned an empty or missing episode file.")
+                return raw_video, resolved
+            except Exception as exc:
+                last_error = exc
+                LOG.warning(
+                    "HentaiHaven episode download %s/3 failed for %s: %s: %s",
+                    attempt, key, type(exc).__name__, str(exc)[:500],
+                )
+        raise RuntimeError(
+            f"HentaiHaven download failed after 3 fresh-source attempts for {key}: "
+            f"{type(last_error).__name__}: {str(last_error)[:500]}"
+        ) from last_error
+
     async def upload_episode(
         self,
         key: str,
@@ -291,9 +338,11 @@ class HanimeNewWorker:
                         LOG.warning("Could not refresh invite link for mapped destination %s", destination)
 
                 await report("📥 Channel is ready. Downloading the episode video and audio…")
-                raw_video = await asyncio.wait_for(
-                    self.provider.download(resolved["episode"]), timeout=5400
+                raw_video, resolved = await self._download_episode_with_refresh(
+                    key, workdir, resolved, report
                 )
+                # A refreshed episode object may carry fresher metadata too.
+                meta = self._metadata(resolved["title"], resolved["fallback"])
                 await report("🎞 Download finished. Preparing the Telegram video with FFmpeg…")
                 final_video = await asyncio.wait_for(
                     self.ffmpeg.remux_or_encode(
