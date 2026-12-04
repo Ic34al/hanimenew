@@ -22,7 +22,7 @@ from .media import FFmpeg
 from .uploader import TelegramPublisher
 
 LOG = logging.getLogger("hanimenew")
-WORKER_BUILD = "hentaihaven-slug-fix-pyrogram-20261204-v5"
+WORKER_BUILD = "hentaihaven-hls-doh-pyrogram-20261204-v6"
 KEY_RE = re.compile(r"^watchhentai:([A-Za-z0-9-]{1,180})$")
 
 
@@ -553,7 +553,7 @@ class HanimeNewWorker:
                     account_state = f"User account lookup failed: {type(account_error).__name__}."
             await message.reply_text(
                 f"Worker build: {WORKER_BUILD}\n"
-                "Default provider: HentaiHaven (AniWorld 5.7.0 HentaiHaven catalogue → native HLS/audio downloader → validated episode file).\n"
+                "Default provider: HentaiHaven (AniWorld runtime version " + __import__("importlib.metadata", fromlist=["version"]).version("aniworld") + "; HLS segments + audio mux → validated episode file).\n"
                 "Upload queue: ready.\n"
                 "Destination mode: strict saved channel mapping; card, sticker and video use the same verified destination.\n"
                 "Automatic fallback to another channel: disabled.\n"
