@@ -175,7 +175,7 @@ class BulkDownloadSinglePassTests(unittest.IsolatedAsyncioTestCase):
                 __import__("python_app.telegram_worker", fromlist=["HanimeNewWorker"]).HanimeNewWorker
             )
             worker.provider = provider
-            with self.assertRaisesRegex(RuntimeError, "WatchHentai download failed"):
+            with self.assertRaisesRegex(RuntimeError, "HentaiHaven download failed"):
                 await worker._download_episode_once(
                     "hh:test-series:1", {"episode": object()}
                 )
