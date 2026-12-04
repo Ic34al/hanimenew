@@ -2,8 +2,60 @@ from __future__ import annotations
 
 import unittest
 
+from types import SimpleNamespace
+
+
 from python_app.aniworld_provider import AniWorldHentaiHavenProvider
 from python_app.telegram_worker import KEY_RE
+
+
+
+class ChannelPeerRecoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_saved_mapping_prefers_user_session_and_warms_peer(self):
+        class FakeClient:
+            def __init__(self, chat_id):
+                self.chat_id = chat_id
+                self.dialogs_called = False
+
+            async def get_dialogs(self):
+                self.dialogs_called = True
+                yield SimpleNamespace(chat=SimpleNamespace(id=self.chat_id))
+
+            async def get_chat(self, chat_id):
+                raise AssertionError("get_chat should not be needed after dialog cache warmup")
+
+        worker = object.__new__(__import__(
+            "python_app.telegram_worker", fromlist=["HanimeNewWorker"]
+        ).HanimeNewWorker)
+        user = FakeClient(-1001234567890)
+        bot = FakeClient(-1001234567890)
+        worker.user = user
+        worker.bot = bot
+
+        sender, resolved_id = await worker._prepare_channel_sender(
+            "-1001234567890", prefer_user=True
+        )
+        self.assertIs(sender, user)
+        self.assertEqual(resolved_id, -1001234567890)
+        self.assertTrue(user.dialogs_called)
+        self.assertFalse(bot.dialogs_called)
+
+    async def test_unresolvable_channel_returns_actionable_error(self):
+        class FakeClient:
+            async def get_dialogs(self):
+                if False:
+                    yield None
+
+            async def get_chat(self, chat_id):
+                raise ValueError("PEER_ID_INVALID")
+
+        worker = object.__new__(__import__(
+            "python_app.telegram_worker", fromlist=["HanimeNewWorker"]
+        ).HanimeNewWorker)
+        worker.user = FakeClient()
+        worker.bot = FakeClient()
+        with self.assertRaisesRegex(RuntimeError, "still a member/admin"):
+            await worker._prepare_channel_sender("-1001234567890", prefer_user=True)
 
 
 class DefaultProviderTests(unittest.TestCase):
