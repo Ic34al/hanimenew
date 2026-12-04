@@ -15,7 +15,7 @@ The Python worker uses the AniWorld Downloader Python package to search HentaiHa
 - The worker validates that a real local video file exists before FFmpeg processing and Telegram upload.
 - A dead or blocked HentaiHaven mirror (for example HTTP 523) is an upstream availability failure. The worker must report it once for that episode and continue the bulk queue; application code cannot make a remote mirror available.
 - Bulk upload creates/reuses the dedicated channel mapping and processes episodes sequentially.
-- MongoDB retains channel mappings, upload status, retry state, and duplicate protection.
+- MongoDB retains channel mappings, upload status, and duplicate protection. Live upload jobs refresh their processing lease every 60 seconds; abandoned processing locks become reclaimable after 10 minutes.
 
 The active dependency is `aniworld>=5.8.0,<6`. The worker sets `ANIWORLD_PROVIDER` and `ANIWORLD_PROVIDER_FALLBACK_ORDER` explicitly before the package is imported, overriding stale deployment values.
 
