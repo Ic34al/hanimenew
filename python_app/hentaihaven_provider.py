@@ -23,9 +23,13 @@ class HentaiHavenProvider:
     """Secondary HentaiHaven playback fallback using its documented REST API."""
 
     DEFAULT_API_BASE = "https://haven.reyamika.eu.cc/api"
+    EPISODE_RE = re.compile(r"(?:-episode|-ep)-?(\d{1,3})(?:-|$)", re.I)
 
     def __init__(self, api_base: str | None = None):
-        self.api_base = (api_base or self.DEFAULT_API_BASE).strip().rstrip("/")
+        base = (api_base or self.DEFAULT_API_BASE).strip().rstrip("/")
+        if not base.endswith("/api"):
+            base += "/api"
+        self.api_base = base
         parsed = urlparse(self.api_base)
         if parsed.scheme not in {"https", "http"} or not parsed.hostname:
             raise ValueError("HENTAIHAVEN_API_BASE must be an absolute HTTP(S) API URL.")
@@ -78,8 +82,21 @@ class HentaiHavenProvider:
             )
         return int(match.group(1))
 
+    @classmethod
+    def parse_episode_slug(cls, slug: str) -> tuple[str, int]:
+        clean = str(slug or "").strip().strip("/")
+        match = cls.EPISODE_RE.search(clean)
+        if not match:
+            raise HentaiHavenError("Cannot extract an exact episode number from the selected slug.")
+        title_slug = clean[:match.start()].strip("-")
+        title = re.sub(r"[-_]+", " ", title_slug).strip()
+        if not title or len(title.split()) < 2:
+            raise HentaiHavenError("Cannot derive a reliable series title from the selected episode slug.")
+        return title, int(match.group(1))
+
     async def _find_series(self, title: str) -> dict:
-        payload = await self._get("/search", {"q": title, "page": 1, "pages": 3})
+        # Always search the clean series title, never the complete episode slug.
+        payload = await self._get("/search", {"q": title, "page": 1, "pages": 5})
         rows = self._rows(payload, "items", "results", "anime", "titles")
         if not rows:
             raise HentaiHavenError(f"No HentaiHaven search results for {title!r}.")
@@ -150,8 +167,8 @@ class HentaiHavenProvider:
         ))
         return found
 
-    async def download_episode(self, series_title: str, episode_slug: str, output_dir: Path) -> Path:
-        episode_number = self._episode_number(episode_slug)
+    async def resolve_episode(self, episode_slug: str, output_dir: Path) -> dict:
+        series_title, episode_number = self.parse_episode_slug(episode_slug)
         series = await self._find_series(series_title)
         series_slug = str(series.get("slug") or "").strip()
         if not re.fullmatch(r"[A-Za-z0-9-]{1,180}", series_slug):
@@ -175,9 +192,31 @@ class HentaiHavenProvider:
         sources = self._stream_sources(stream_payload, os.getenv("VIDEO_QUALITY", "720"))
         if not sources:
             raise HentaiHavenError("HentaiHaven stream API returned no usable media URLs.")
+        detail = await self._get("/anime/" + quote(series_slug, safe=""))
+        detail = detail if isinstance(detail, dict) else {}
         output_dir.mkdir(parents=True, exist_ok=True)
+        return {
+            "title": str(detail.get("title") or series.get("title") or series_title),
+            "episode_slug": episode_slug,
+            "episode_number": episode_number,
+            "fallback": {
+                "poster": str(detail.get("posterUrl") or detail.get("poster") or series.get("posterUrl") or ""),
+                "thumbnail": str(selected.get("thumbnail") or ""),
+                "synopsis": str(detail.get("description") or detail.get("synopsis") or ""),
+                "genres": detail.get("genres") if isinstance(detail.get("genres"), list) else [],
+                "rating": str(detail.get("rating") or ""),
+                "episode_label": str(selected.get("title") or f"Episode {episode_number}"),
+                "episode_slug": episode_slug,
+                "media_source": "HentaiHaven",
+            },
+            "output_dir": str(output_dir),
+            "sources": sources,
+        }
+
+    async def download_resolved(self, resolved: dict) -> Path:
+        output_dir = Path(resolved["output_dir"])
         failures = []
-        for index, source in enumerate(sources, 1):
+        for index, source in enumerate(resolved.get("sources") or [], 1):
             parsed = urlparse(source["url"])
             if parsed.scheme not in {"http", "https"} or not parsed.hostname:
                 continue
@@ -210,3 +249,7 @@ class HentaiHavenProvider:
             "All HentaiHaven media candidates failed validation/download: "
             + "; ".join(failures[-5:])
         )
+
+    async def download_episode(self, series_title: str, episode_slug: str, output_dir: Path) -> Path:
+        resolved = await self.resolve_episode(episode_slug, output_dir)
+        return await self.download_resolved(resolved)

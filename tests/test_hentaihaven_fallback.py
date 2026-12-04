@@ -43,3 +43,20 @@ class HentaiHavenFallbackTests(unittest.TestCase):
             1, len(set(wanted.split()) | set(unrelated.split()))
         )
         self.assertLess(overlap, 0.55)
+
+
+class HentaiHavenPrimaryWorkflowTests(unittest.TestCase):
+    def test_episode_slug_extracts_series_title_and_episode(self):
+        title, number = HentaiHavenProvider.parse_episode_slug(
+            "the-lonely-snow-widow-and-the-cursed-ring-episode-7-uncensored-id-01"
+        )
+        self.assertEqual(title, "the lonely snow widow and the cursed ring")
+        self.assertEqual(number, 7)
+
+    def test_episode_slug_without_number_is_rejected(self):
+        with self.assertRaisesRegex(HentaiHavenError, "exact episode number"):
+            HentaiHavenProvider.parse_episode_slug("series-without-episode")
+
+    def test_api_base_adds_api_path(self):
+        instance = HentaiHavenProvider("https://haven.reyamika.eu.cc")
+        self.assertEqual(instance.api_base, "https://haven.reyamika.eu.cc/api")

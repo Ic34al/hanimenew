@@ -69,16 +69,17 @@ TELEGRAM_ADMIN_IDS=123456789 # Required for Telegram worker
 TELEGRAM_USER_API_ID=your_api_id
 TELEGRAM_USER_API_HASH=your_api_hash
 TELEGRAM_USER_SESSION=your_pyrogram_session_string
-# Optional: use your deployed WatchHentai API (/api base URL)
-WATCHHENTAI_API_BASE=https://watchhentai-api.vercel.app/api
+# HentaiHaven is the primary upload provider
 HENTAIHAVEN_API_BASE=https://haven.reyamika.eu.cc/api
+# Optional legacy WatchHentai catalogue compatibility only
+WATCHHENTAI_API_BASE=https://watchhentai-api.vercel.app/api
 # Optional integrity thresholds (defaults: 256 KiB and 10 seconds)
 MIN_EPISODE_BYTES=262144
 MIN_EPISODE_DURATION_SECONDS=10
 ```
 
 
-The Telegram uploader deployed by this branch is the Python/Pyrogram worker and uses WatchHentai as its only catalogue and media source. The Node/Hono API remains a separate web service; it is not the Telegram upload worker.
+The Telegram uploader deployed by this branch is the Python/Pyrogram worker and uses HentaiHaven as its primary and only upload catalogue/media provider. Legacy WatchHentai episode keys remain accepted for compatibility, but WatchHentai is not used to resolve or download upload media. The Node/Hono API remains a separate web service; it is not the Telegram upload worker.
 
 ### Large Telegram uploads with a separate user session
 

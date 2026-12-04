@@ -23,7 +23,7 @@ from .media import FFmpeg
 from .uploader import TelegramPublisher
 
 LOG = logging.getLogger("hanimenew")
-WORKER_BUILD = "watchhentai-api-pyrogram-20261204-v1"
+WORKER_BUILD = "hentaihaven-primary-pyrogram-20261204-v2"
 KEY_RE = re.compile(r"^watchhentai:([A-Za-z0-9-]{1,180})$")
 
 
@@ -210,47 +210,17 @@ class HanimeNewWorker:
     async def _download_episode_once(
         self, key: str, initial_resolved: dict,
     ) -> tuple[Path, dict]:
-        """Download one WatchHentai episode using its canonical episode model.
-
-        Re-fetching the same mirror URL cannot repair a blocked/dead upstream
-        page and only delays the queue. Single and bulk uploads share this path.
-        """
-        watch_error = None
-        try:
-            raw_video = await asyncio.wait_for(
-                self.provider.download(initial_resolved), timeout=5400
-            )
-            await self.ffmpeg.validate_episode_file(raw_video)
-            return raw_video, initial_resolved
-        except Exception as exc:
-            watch_error = exc
-            LOG.warning(
-                "WatchHentai media failed validation/download for %s; trying HentaiHaven fallback: %s",
-                key, exc,
-            )
-
-        try:
-            episode_slug = str(initial_resolved.get("episode_slug") or self.provider.parse_key(key))
-            raw_video = await asyncio.wait_for(
-                self.hentaihaven.download_episode(
-                    str(initial_resolved.get("title") or ""),
-                    episode_slug,
-                    Path(initial_resolved["output_dir"]),
-                ),
-                timeout=5400,
-            )
-            await self.ffmpeg.validate_episode_file(raw_video)
-            fallback_resolved = dict(initial_resolved)
-            fallback = dict(fallback_resolved.get("fallback") or {})
-            fallback["media_source"] = "HentaiHaven fallback"
-            fallback_resolved["fallback"] = fallback
-            return raw_video, fallback_resolved
-        except Exception as fallback_error:
-            raise RuntimeError(
-                f"Episode media unavailable for {key}. "
-                f"WatchHentai: {type(watch_error).__name__}: {str(watch_error)[:350]}; "
-                f"HentaiHaven fallback: {type(fallback_error).__name__}: {str(fallback_error)[:350]}"
-            ) from fallback_error
+        """Download from HentaiHaven only; never switch to WatchHentai."""
+        raw_video = await asyncio.wait_for(
+            self.hentaihaven.download_resolved(initial_resolved),
+            timeout=5400,
+        )
+        await self.ffmpeg.validate_episode_file(raw_video)
+        resolved = dict(initial_resolved)
+        fallback = dict(resolved.get("fallback") or {})
+        fallback["media_source"] = "HentaiHaven"
+        resolved["fallback"] = fallback
+        return raw_video, resolved
 
     async def _job_heartbeat(self, key: str) -> None:
         """Keep long downloads/encodes/uploads from looking like abandoned jobs."""
@@ -295,7 +265,7 @@ class HanimeNewWorker:
                 await self.db.log(
                     key,
                     "source_lookup_started",
-                    {"provider": "WatchHentai downloader"},
+                    {"provider": "HentaiHaven"},
                 )
                 async def report(stage: str):
                     if progress is not None:
@@ -304,12 +274,13 @@ class HanimeNewWorker:
                         except Exception:
                             LOG.warning("Could not update Telegram upload progress message")
 
-                await report("🔎 Resolving the WatchHentai episode and its direct video sources…")
+                await report("🔎 Finding the series and exact episode on HentaiHaven…")
                 # The upstream scraper performs synchronous network requests in a worker
                 # thread. Bound the wait so a blocked host cannot leave the callback
                 # displaying an endless 'resolving' message.
                 resolved = await asyncio.wait_for(
-                    self.provider.resolve(key, workdir, episode_url=episode_url), timeout=150
+                    self.hentaihaven.resolve_episode(key.split(":", 1)[-1], workdir),
+                    timeout=180,
                 )
                 meta = self._metadata(resolved["title"], resolved["fallback"])
 
@@ -361,7 +332,7 @@ class HanimeNewWorker:
                     except Exception:
                         LOG.warning("Could not refresh invite link for mapped destination %s", destination)
 
-                await report("📥 Channel is ready. Downloading the episode video and audio…")
+                await report("📥 HentaiHaven episode found. Downloading the video and audio…")
                 raw_video, resolved = await self._download_episode_once(key, resolved)
                 # A refreshed episode object may carry fresher metadata too.
                 meta = self._metadata(resolved["title"], resolved["fallback"])
