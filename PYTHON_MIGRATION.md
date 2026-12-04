@@ -68,6 +68,9 @@ python -m venv .venv
 . .venv/bin/activate
 pip install -r requirements-pyrogram.txt
 python -m python_app
+
+# Generate a Pyrogram user session locally when needed
+python -m python_app.session
 ```
 
 The GitHub Actions workflow checks Python compilation, imports, FFmpeg runtime setup, and offline unit tests. Passing those checks does not prove the deployed WatchHentai API/CDN or Telegram credentials are reachable/authorized from the hosting provider. A real test episode and test channel are still required before claiming a live upload succeeded.
