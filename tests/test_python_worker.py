@@ -261,10 +261,12 @@ class CanonicalBulkEpisodeResolutionTests(unittest.TestCase):
             url="https://hentaihaven.xxx/watch/test/episode-1/",
         )
         calls = []
+        constructor_kwargs = []
 
         class FakeSeries:
             def __init__(self, url, **kwargs):
                 calls.append(url)
+                constructor_kwargs.append(kwargs)
                 self.episodes = [episode]
 
         class ForbiddenEpisode:
@@ -277,7 +279,10 @@ class CanonicalBulkEpisodeResolutionTests(unittest.TestCase):
         fake_aniworld = types.ModuleType("aniworld")
         fake_aniworld.__path__ = []
 
-        with patch.dict(sys.modules, {
+        with patch.dict("os.environ", {
+            "HENTAIHAVEN_HOSTER": "VOE",
+            "ANIWORLD_PROVIDER_FALLBACK_ORDER": "VOE,Filemoon,Doodstream",
+        }, clear=True), patch.dict(sys.modules, {
             "aniworld": fake_aniworld,
             "aniworld.models": fake_models,
         }):
@@ -288,6 +293,11 @@ class CanonicalBulkEpisodeResolutionTests(unittest.TestCase):
             )
 
         self.assertEqual(calls, ["https://hentaihaven.xxx/watch/test/"])
+        self.assertEqual(constructor_kwargs[0]["selected_provider"], "VOE")
+        self.assertEqual(
+            __import__("os").environ["ANIWORLD_PROVIDER_FALLBACK_ORDER"],
+            "VOE,Filemoon,Doodstream",
+        )
         self.assertIs(resolved["episode"], episode)
 
 
@@ -337,3 +347,50 @@ class DefaultProviderTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class StaleUploadLeaseTests(unittest.IsolatedAsyncioTestCase):
+    class FakeJobs:
+        def __init__(self, row):
+            self.row = row
+            self.query = None
+            self.update = None
+
+        async def find_one(self, query):
+            return self.row
+
+        async def find_one_and_update(self, query, update, return_document=None):
+            self.query = query
+            self.update = update
+            return {**self.row, "status": "processing"}
+
+    async def test_stale_processing_job_is_reclaimed_atomically(self):
+        from datetime import datetime, timedelta, timezone
+        from python_app.database import Database
+
+        stale = datetime.now(timezone.utc) - timedelta(hours=13)
+        jobs = self.FakeJobs({
+            "_id": "job-1", "slug": "hh:series:1",
+            "status": "processing", "updatedAt": stale,
+        })
+        db = object.__new__(Database)
+        db.jobs = jobs
+        result = await db.claim_job("hh:series:1", 123)
+        self.assertEqual(result["status"], "processing")
+        self.assertEqual(jobs.query["status"], "processing")
+        self.assertIn("$lte", jobs.query["updatedAt"])
+        self.assertEqual(jobs.update["$inc"]["attempts"], 1)
+
+    async def test_recent_processing_job_is_not_stolen(self):
+        from datetime import datetime, timezone
+        from python_app.database import Database
+
+        jobs = self.FakeJobs({
+            "_id": "job-2", "slug": "hh:series:2",
+            "status": "processing", "updatedAt": datetime.now(timezone.utc),
+        })
+        db = object.__new__(Database)
+        db.jobs = jobs
+        with self.assertRaisesRegex(RuntimeError, "already being processed"):
+            await db.claim_job("hh:series:2", 123)
+        self.assertIsNone(jobs.query)
