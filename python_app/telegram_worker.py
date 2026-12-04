@@ -22,7 +22,7 @@ from .media import FFmpeg
 from .uploader import TelegramPublisher
 
 LOG = logging.getLogger("hanimenew")
-WORKER_BUILD = "hentaihaven-hoster-fallback-20261204-v11"
+WORKER_BUILD = "hentaihaven-host-fallback-lease-20261204-v12"
 KEY_RE = re.compile(r"^hh:([A-Za-z0-9-]{1,80}):([1-9][0-9]{0,2})$")
 
 
@@ -250,8 +250,8 @@ class HanimeNewWorker:
 
         async with self._active:
             await self.db.claim_job(key, requested_by, force=force)
-            heartbeat_task = asyncio.create_task(self._job_heartbeat(key))
             workdir = Path(tempfile.mkdtemp(prefix="hanimenew-"))
+            heartbeat_task = asyncio.create_task(self._job_heartbeat(key))
             job_finalized = False
             try:
                 await self.db.log(
