@@ -194,7 +194,8 @@ class HanimeNewWorker:
         return sender, wanted, resolved_hash
 
     async def _download_episode_with_refresh(
-        self, key: str, workdir: Path, initial_resolved: dict, report
+        self, key: str, workdir: Path, initial_resolved: dict, report,
+        episode_url: str | None = None,
     ) -> tuple[Path, dict]:
         """Retry transient HentaiHaven fetch failures using a freshly resolved episode.
 
@@ -213,7 +214,7 @@ class HanimeNewWorker:
                 await asyncio.sleep(delay)
                 try:
                     resolved = await asyncio.wait_for(
-                        self.provider.resolve(key, workdir), timeout=150
+                        self.provider.resolve(key, workdir, episode_url=episode_url), timeout=150
                     )
                 except Exception as exc:
                     last_error = exc
@@ -248,6 +249,7 @@ class HanimeNewWorker:
         auto_create: bool = False,
         series_hint: str | None = None,
         progress=None,
+        episode_url: str | None = None,
     ):
         if not KEY_RE.fullmatch(key):
             raise ValueError("Use hh:<series-slug>:<episode-number>.")
@@ -285,7 +287,7 @@ class HanimeNewWorker:
                 # thread. Bound the wait so a blocked host cannot leave the callback
                 # displaying an endless 'resolving' message.
                 resolved = await asyncio.wait_for(
-                    self.provider.resolve(key, workdir), timeout=150
+                    self.provider.resolve(key, workdir, episode_url=episode_url), timeout=150
                 )
                 meta = self._metadata(resolved["title"], resolved["fallback"])
 
@@ -339,7 +341,7 @@ class HanimeNewWorker:
 
                 await report("📥 Channel is ready. Downloading the episode video and audio…")
                 raw_video, resolved = await self._download_episode_with_refresh(
-                    key, workdir, resolved, report
+                    key, workdir, resolved, report, episode_url=episode_url
                 )
                 # A refreshed episode object may carry fresher metadata too.
                 meta = self._metadata(resolved["title"], resolved["fallback"])
@@ -752,6 +754,7 @@ class HanimeNewWorker:
                                     auto_create=True,
                                     series_hint=slug,
                                     progress=bulk_stage,
+                                    episode_url=item.get("url"),
                                 )
                                 completed.append(key)
                                 episode_error = None
