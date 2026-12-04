@@ -22,7 +22,7 @@ from .media import FFmpeg
 from .uploader import TelegramPublisher
 
 LOG = logging.getLogger("hanimenew")
-WORKER_BUILD = "peer-writecheck-20261204-v2"
+WORKER_BUILD = "mapped-destination-strict-20261204-v3"
 KEY_RE = re.compile(r"^hh:([A-Za-z0-9-]{1,80}):([1-9][0-9]{0,2})$")
 
 
@@ -404,19 +404,29 @@ class HanimeNewWorker:
                     await post_priority_sticker(target, sender)
 
                 await report("🚀 Uploading episode card and video to the new Telegram channel…")
+                # Never silently switch a mapped upload to MAIN_CHANNEL or to a
+                # different Telegram account. The peer diagnostic validates the
+                # mapped destination using the user session; falling back to the bot
+                # client can produce a second, misleading PEER_ID_INVALID for an
+                # unrelated chat. Keep the upload target and sender identical and
+                # report the original failure so it can be diagnosed accurately.
                 try:
                     await post_episode(destination, channel_sender)
-                except Exception:
-                    if not self.settings.main_channel or destination == self.settings.main_channel:
-                        raise
-                    LOG.exception("Mapped channel post failed; retrying in MAIN_CHANNEL")
+                except Exception as exc:
                     await self.db.log(
                         key,
-                        "mapped_channel_fallback",
-                        {"from": destination, "to": self.settings.main_channel},
+                        "mapped_channel_upload_failed",
+                        {
+                            "channelId": destination,
+                            "sender": "user" if channel_sender is self.user else "bot",
+                            "error": f"{type(exc).__name__}: {str(exc)[:500]}",
+                        },
                     )
-                    destination = self.settings.main_channel
-                    await post_episode(destination, self.bot)
+                    raise RuntimeError(
+                        f"Upload to mapped channel {destination} failed using "
+                        f"{'user' if channel_sender is self.user else 'bot'} sender. "
+                        f"No fallback channel was attempted. Original error: {exc}"
+                    ) from exc
 
                 await self.db.finish_job(
                     key, "completed", channelId=destination, fileName=final_video.name
