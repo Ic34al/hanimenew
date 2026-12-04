@@ -144,40 +144,27 @@ class AniWorldHentaiHavenProvider:
             from aniworld.models import HentaiHavenEpisode, HentaiHavenSeries
 
             series_slug, episode_number = cls.parse_key(key)
-            if episode_url:
-                # Bulk search already returned the canonical episode URL. Build the
-                # standalone episode model directly instead of scraping the whole
-                # series page again for every episode (and again on every retry).
-                episode = HentaiHavenEpisode(
-                    str(episode_url),
-                    selected_path=str(selected_path),
-                    selected_language="English Sub",
-                    selected_provider="HentaiHaven",
-                )
-                if int(episode.episode_number) != episode_number:
-                    raise ProviderError(
-                        f"Episode URL number {episode.episode_number} does not match requested episode {episode_number}."
-                    )
-            else:
-                series = HentaiHavenSeries(
-                    cls._series_url(series_slug),
-                    selected_path=str(selected_path),
-                    selected_language="English Sub",
-                    selected_provider="HentaiHaven",
-                )
-                episode = next(
-                    (item for item in series.episodes if int(item.episode_number) == episode_number),
-                    None,
-                )
-                if episode is None:
-                    raise ProviderError(f"HentaiHaven episode {episode_number} was not found.")
+            # Always resolve through the canonical HentaiHaven series model.
+            # AniWorld's series listing can expose mirror-host episode URLs (for
+            # example /theme/hnt/.../rcu/f). Passing those mirror URLs straight to
+            # HentaiHavenEpisode bypasses the working series-to-episode resolver.
+            # Keep episode_url accepted for backward compatibility, but do not use it.
+            series = HentaiHavenSeries(
+                cls._series_url(series_slug),
+                selected_path=str(selected_path),
+                selected_language="English Sub",
+                selected_provider="HentaiHaven",
+            )
+            episode = next(
+                (item for item in series.episodes if int(item.episode_number) == episode_number),
+                None,
+            )
+            if episode is None:
+                raise ProviderError(f"HentaiHaven episode {episode_number} was not found.")
 
-            # Resolve the source before starting a download so unavailable player
-            # pages fail clearly. The upstream model refreshes expired URLs itself.
-            stream_url = str(episode.stream_url or "")
-            parsed = urlparse(stream_url)
-            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-                raise ProviderError("HentaiHaven did not return a usable video stream.")
+            # Do not access episode.stream_url here. It is a network-backed
+            # property and performs an extra fetch before download(); a failed
+            # mirror can therefore abort resolution before the downloader runs.
 
             title = str(episode.series_title or series_slug.replace("-", " ")).strip()
             fallback = {
