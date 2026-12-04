@@ -302,6 +302,45 @@ class CanonicalBulkEpisodeResolutionTests(unittest.TestCase):
         self.assertIs(resolved["episode"], episode)
 
 
+class HentaiHavenFallbackConfigurationTests(unittest.TestCase):
+    def test_stale_hoster_environment_is_overridden_before_library_import(self):
+        import os
+        import sys
+        import types
+        from pathlib import Path
+        from unittest.mock import patch
+
+        observed = {}
+
+        class FakeSeries:
+            def __init__(self, url, **kwargs):
+                observed["provider"] = os.environ.get("ANIWORLD_PROVIDER")
+                observed["fallback"] = os.environ.get("ANIWORLD_PROVIDER_FALLBACK_ORDER")
+                observed["selected_provider"] = kwargs.get("selected_provider")
+                self.episodes = []
+
+        fake_models = types.ModuleType("aniworld.models")
+        fake_models.HentaiHavenSeries = FakeSeries
+        fake_aniworld = types.ModuleType("aniworld")
+        fake_aniworld.__path__ = []
+        with patch.dict("os.environ", {
+            "ANIWORLD_PROVIDER": "DeadHost",
+            "ANIWORLD_PROVIDER_FALLBACK_ORDER": "DeadHost",
+            "HENTAIHAVEN_HOSTER": "VOE",
+        }), patch.dict(sys.modules, {
+            "aniworld": fake_aniworld,
+            "aniworld.models": fake_models,
+        }):
+            AniWorldHentaiHavenProvider._load_series_sync("test", "/tmp")
+
+        self.assertEqual(observed["provider"], "VOE")
+        self.assertEqual(observed["selected_provider"], "VOE")
+        self.assertIn("Filemoon", observed["fallback"])
+        self.assertIn("Doodstream", observed["fallback"])
+        self.assertIn("MoflixClick", observed["fallback"])
+        self.assertNotIn("DeadHost", observed["fallback"])
+
+
 class DefaultProviderTests(unittest.TestCase):
     def test_only_hentaihaven_episode_keys_are_accepted(self):
         self.assertIsNotNone(KEY_RE.fullmatch("hh:overflow:1"))
