@@ -69,7 +69,7 @@ class HentaiHavenProvider:
         series_slug = clean[:match.start()].strip("-")
         if not series_slug:
             raise HentaiHavenError("Cannot derive a series title from the selected episode slug.")
-        return series_slug, int(match.group(1))
+        return series_slug.replace("-", " "), int(match.group(1))
 
     async def search(self, query: str, limit: int = 8) -> list[dict]:
         query = str(query or "").strip()
