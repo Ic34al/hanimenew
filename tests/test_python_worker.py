@@ -279,10 +279,7 @@ class CanonicalBulkEpisodeResolutionTests(unittest.TestCase):
         fake_aniworld = types.ModuleType("aniworld")
         fake_aniworld.__path__ = []
 
-        with patch.dict("os.environ", {
-            "HENTAIHAVEN_HOSTER": "VOE",
-            "ANIWORLD_PROVIDER_FALLBACK_ORDER": "VOE,Filemoon,Doodstream,MegaKino,Gupload,MoflixClick,Vidara,Vidmoly,Vidoza",
-        }, clear=True), patch.dict(sys.modules, {
+        with patch.dict("os.environ", {}, clear=True), patch.dict(sys.modules, {
             "aniworld": fake_aniworld,
             "aniworld.models": fake_models,
         }):
@@ -291,56 +288,149 @@ class CanonicalBulkEpisodeResolutionTests(unittest.TestCase):
                 Path("/tmp"),
                 episode_url="https://myriver.top/theme/hnt/test/rcu/f",
             )
-            self.assertEqual(__import__("os").environ["ANIWORLD_PROVIDER"], "VOE")
-            self.assertEqual(
-                __import__("os").environ["ANIWORLD_PROVIDER_FALLBACK_ORDER"],
-                AniWorldHentaiHavenProvider.HOSTER_FALLBACK_ORDER,
-            )
-            self.assertEqual(
-                AniWorldHentaiHavenProvider.HOSTER_FALLBACK_ORDER,
-                "VOE,Filemoon,Doodstream,MegaKino",
-            )
+            self.assertNotIn("ANIWORLD_PROVIDER", __import__("os").environ)
+            self.assertNotIn("ANIWORLD_PROVIDER_FALLBACK_ORDER", __import__("os").environ)
 
         self.assertEqual(calls, ["https://hentaihaven.xxx/watch/test/"])
-        self.assertEqual(constructor_kwargs[0]["selected_provider"], "VOE")
+        self.assertEqual(constructor_kwargs[0]["selected_provider"], "HentaiHaven")
         self.assertIs(resolved["episode"], episode)
 
 
-class HentaiHavenFallbackConfigurationTests(unittest.TestCase):
-    def test_stale_hoster_environment_is_overridden_before_library_import(self):
-        import os
+
+
+class HentaiHavenStreamSourceTests(unittest.TestCase):
+    def test_api_sources_replace_html_indexable_source_and_keep_fallbacks(self):
         import sys
+        import types
+        from unittest.mock import patch
+
+        class FakeResponse:
+            def json(self):
+                return {
+                    "data": {
+                        "sources": [
+                            {"src": "https://mirror.example/theme/hnt/show/rcu/f_000.html"},
+                            {"src": "https://cdn.example/episode/master.m3u8?token=one"},
+                        ],
+                        "fallbackSources": [
+                            {"src": "https://backup.example/episode/master.m3u8?token=two"},
+                            {"src": "https://cdn.example/episode/master.m3u8?token=one"},
+                        ],
+                    }
+                }
+
+        calls = []
+        episode_module = types.ModuleType("aniworld.models.hentaihaven.episode")
+        episode_module.STREAM_API = "https://hentaihaven.xxx/api/stream/"
+        http_module = types.ModuleType("aniworld.models.hentai_tv.http")
+
+        def fake_post(url, **kwargs):
+            calls.append((url, kwargs["json"]))
+            return FakeResponse()
+
+        http_module.post_response = fake_post
+        model = SimpleNamespace(
+            _player={
+                "slug": "taboo-charming-mother4",
+                "permalink": "/watch/taboo-charming-mother/episode-4",
+                "poster": "https://hentaihaven.xxx/poster.jpg",
+                "indexableSource": "https://myriver.top/theme/hnt/taboo-charming-mother4/rcu/f_000.html",
+            },
+            url="https://hentaihaven.xxx/watch/taboo-charming-mother/episode-4",
+        )
+        with patch.dict(sys.modules, {
+            "aniworld.models.hentaihaven.episode": episode_module,
+            "aniworld.models.hentai_tv.http": http_module,
+        }):
+            candidates = AniWorldHentaiHavenProvider._stream_candidates(model)
+
+        self.assertEqual(
+            candidates,
+            [
+                "https://cdn.example/episode/master.m3u8?token=one",
+                "https://backup.example/episode/master.m3u8?token=two",
+            ],
+        )
+        self.assertEqual(calls[0][0], episode_module.STREAM_API)
+        self.assertEqual(calls[0][1]["slug"], "taboo-charming-mother4")
+
+    def test_stream_api_failure_is_clear_when_only_indexable_url_is_html(self):
+        import sys
+        import types
+        from unittest.mock import patch
+
+        class BrokenResponse:
+            def json(self):
+                raise ValueError("invalid JSON")
+
+        episode_module = types.ModuleType("aniworld.models.hentaihaven.episode")
+        episode_module.STREAM_API = "https://hentaihaven.xxx/api/stream/"
+        http_module = types.ModuleType("aniworld.models.hentai_tv.http")
+        http_module.post_response = lambda *args, **kwargs: BrokenResponse()
+        model = SimpleNamespace(
+            _player={
+                "slug": "taboo-charming-mother4",
+                "indexableSource": "https://myriver.top/theme/hnt/show/rcu/f_000.html",
+            },
+            url="https://hentaihaven.xxx/watch/taboo-charming-mother/",
+        )
+        with patch.dict(sys.modules, {
+            "aniworld.models.hentaihaven.episode": episode_module,
+            "aniworld.models.hentai_tv.http": http_module,
+        }):
+            with self.assertRaisesRegex(ProviderError, "HTML indexableSource"):
+                AniWorldHentaiHavenProvider._stream_candidates(model)
+
+    def test_download_tries_each_direct_source_once_until_one_creates_a_video(self):
+        import tempfile
         import types
         from pathlib import Path
         from unittest.mock import patch
 
-        observed = {}
+        class FakeModel:
+            def __init__(self, path):
+                self._episode_path = path
+                self.url = "https://hentaihaven.xxx/watch/example/episode-1"
+                self.__dict__["stream_url"] = None
+                self.calls = []
 
-        class FakeSeries:
-            def __init__(self, url, **kwargs):
-                observed["provider"] = os.environ.get("ANIWORLD_PROVIDER")
-                observed["fallback"] = os.environ.get("ANIWORLD_PROVIDER_FALLBACK_ORDER")
-                observed["selected_provider"] = kwargs.get("selected_provider")
-                self.episodes = []
+            def _clear_stream_url_cache(self):
+                self.__dict__.pop("stream_url", None)
 
-        fake_models = types.ModuleType("aniworld.models")
-        fake_models.HentaiHavenSeries = FakeSeries
-        fake_aniworld = types.ModuleType("aniworld")
-        fake_aniworld.__path__ = []
-        with patch.dict("os.environ", {
-            "ANIWORLD_PROVIDER": "DeadHost",
-            "ANIWORLD_PROVIDER_FALLBACK_ORDER": "DeadHost",
-            "HENTAIHAVEN_HOSTER": "VOE",
-        }), patch.dict(sys.modules, {
-            "aniworld": fake_aniworld,
-            "aniworld.models": fake_models,
-        }):
-            AniWorldHentaiHavenProvider._load_series_sync("test", "/tmp")
+            def download(self):
+                self.calls.append(self.__dict__["stream_url"])
+                if len(self.calls) == 1:
+                    raise OSError("DNS lookup failed")
+                self._episode_path.parent.mkdir(parents=True, exist_ok=True)
+                self._episode_path.write_bytes(b"x" * 2048)
 
-        self.assertEqual(observed["provider"], "VOE")
-        self.assertEqual(observed["selected_provider"], "VOE")
-        self.assertEqual(observed["fallback"], "VOE,Filemoon,Doodstream,MegaKino")
-        self.assertNotIn("DeadHost", observed["fallback"])
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "episode.mkv"
+            model = FakeModel(target)
+            common_module = types.ModuleType("aniworld.models.common.common")
+            common_module.SINGLE_ATTEMPT_PROVIDERS = frozenset()
+            common_module._cleanup_episode_download = lambda item: None
+            common_module._remove_episode_dirs = lambda item: None
+            with patch.dict(sys.modules, {
+                "aniworld.models.common.common": common_module,
+            }), patch.object(
+                AniWorldHentaiHavenProvider,
+                "_stream_candidates",
+                return_value=[
+                    "https://dead.example/video/master.m3u8",
+                    "https://working.example/video/master.m3u8",
+                ],
+            ):
+                result = AniWorldHentaiHavenProvider._download_sync({
+                    "episode": model, "output_dir": folder,
+                })
+
+            self.assertEqual(result, target)
+            self.assertEqual(len(model.calls), 2)
+            self.assertEqual(
+                common_module.SINGLE_ATTEMPT_PROVIDERS,
+                frozenset({"HentaiHaven"}),
+            )
 
 
 class DefaultProviderTests(unittest.TestCase):
