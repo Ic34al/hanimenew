@@ -69,6 +69,9 @@ class HentaiHavenPrimaryWorkflowTests(unittest.IsolatedAsyncioTestCase):
             return OutputNode()
 
         def fake_hls(*args, **kwargs):
+            # Exercise the custom per-thread DoH session factory rather than
+            # only mocking the HLS call around it.
+            self.assertIsNotNone(hls._session())
             video = Path(folder) / "video.ts"
             audio = Path(folder) / "audio.ts"
             video.write_bytes(b"video")
