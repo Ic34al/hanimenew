@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 from python_app.hentaihaven_provider import HentaiHavenError, HentaiHavenProvider
 
 
-class HentaiHavenPrimaryWorkflowTests(unittest.TestCase):
+class HentaiHavenPrimaryWorkflowTests(unittest.IsolatedAsyncioTestCase):
     def test_episode_slug_extracts_series_title_and_episode(self):
         title, number = HentaiHavenProvider.parse_episode_slug(
             "the-lonely-snow-widow-and-the-cursed-ring-episode-7-uncensored-id-01"
