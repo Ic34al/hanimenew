@@ -14,10 +14,8 @@ class ChannelPeerRecoveryTests(unittest.IsolatedAsyncioTestCase):
     class FakeStorage:
         def __init__(self):
             self.peers = {}
-            self.update_calls = []
 
         async def update_peers(self, peers):
-            self.update_calls.append(peers)
             for peer_id, access_hash, peer_type, username, phone in peers:
                 self.peers[peer_id] = access_hash
 
@@ -41,26 +39,26 @@ class ChannelPeerRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 )
                 yield SimpleNamespace(chat=SimpleNamespace(id=self.chat_id))
 
-    async def test_mongo_access_hash_seeds_user_session_peer_cache(self):
+    async def test_uses_active_account_hash_not_creator_account_mongo_hash(self):
         worker = object.__new__(__import__(
             "python_app.telegram_worker", fromlist=["HanimeNewWorker"]
         ).HanimeNewWorker)
-        user = self.FakeClient()
+        user = self.FakeClient(-1001234567890, 222222222)
         bot = self.FakeClient()
         worker.user = user
         worker.bot = bot
 
         sender, resolved_id, access_hash = await worker._prepare_channel_sender(
-            "-1001234567890", prefer_user=True, access_hash=987654321
+            "-1001234567890", prefer_user=True, access_hash=111111111
         )
         self.assertIs(sender, user)
         self.assertEqual(resolved_id, -1001234567890)
-        self.assertEqual(access_hash, 987654321)
-        self.assertEqual(user.storage.peers[-1001234567890], 987654321)
-        self.assertFalse(user.dialogs_called)
+        self.assertEqual(access_hash, 222222222)
+        self.assertEqual(user.storage.peers[-1001234567890], 222222222)
+        self.assertTrue(user.dialogs_called)
         self.assertFalse(bot.dialogs_called)
 
-    async def test_old_mapping_recovers_access_hash_from_dialogs(self):
+    async def test_old_mapping_recovers_access_hash_from_active_account_dialogs(self):
         worker = object.__new__(__import__(
             "python_app.telegram_worker", fromlist=["HanimeNewWorker"]
         ).HanimeNewWorker)
@@ -76,7 +74,7 @@ class ChannelPeerRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(access_hash, 123456789)
         self.assertTrue(user.dialogs_called)
 
-    async def test_user_session_is_required_for_user_created_private_channel(self):
+    async def test_user_session_is_required_for_user_sender(self):
         worker = object.__new__(__import__(
             "python_app.telegram_worker", fromlist=["HanimeNewWorker"]
         ).HanimeNewWorker)
@@ -87,15 +85,15 @@ class ChannelPeerRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 "-1001234567890", prefer_user=True, access_hash=987654321
             )
 
-    async def test_old_mapping_without_peer_in_dialogs_fails_with_repair_message(self):
+    async def test_channel_not_visible_to_active_account_fails_clearly(self):
         worker = object.__new__(__import__(
             "python_app.telegram_worker", fromlist=["HanimeNewWorker"]
         ).HanimeNewWorker)
         worker.user = self.FakeClient()
         worker.bot = self.FakeClient()
-        with self.assertRaisesRegex(RuntimeError, "access hash"):
+        with self.assertRaisesRegex(RuntimeError, "not present"):
             await worker._prepare_channel_sender(
-                "-1001234567890", prefer_user=True
+                "-1001234567890", prefer_user=True, access_hash=987654321
             )
 
 
