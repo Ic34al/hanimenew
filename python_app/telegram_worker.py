@@ -252,25 +252,25 @@ class HanimeNewWorker:
                 if channel_sender is None:
                     raise RuntimeError("No Telegram client is available for the destination channel.")
 
-                async def post_priority_sticker(target: str) -> None:
+                async def post_priority_sticker(target: str, sender) -> None:
                     try:
                         if sticker.startswith("Moldy_Raptor_Hub_by_fStikBot"):
-                            sticker_set = await channel_sender.get_sticker_set(
+                            sticker_set = await sender.get_sticker_set(
                                 "Moldy_Raptor_Hub_by_fStikBot"
                             )
                             if not sticker_set.stickers:
                                 raise RuntimeError("Configured sticker pack is empty.")
-                            await channel_sender.send_sticker(
+                            await sender.send_sticker(
                                 target, sticker_set.stickers[0].file_id
                             )
                         else:
-                            await channel_sender.send_sticker(target, sticker)
+                            await sender.send_sticker(target, sticker)
                     except Exception:
                         LOG.exception("Priority sticker send failed; upload will continue")
 
                 async def post_episode(target: str, sender) -> None:
                     await self.publisher.send_card(target, card, caption, sender=sender)
-                    await post_priority_sticker(target)
+                    await post_priority_sticker(target, sender)
                     if invite_link:
                         await sender.send_message(
                             target,
@@ -285,7 +285,7 @@ class HanimeNewWorker:
                         target, final_video, caption, thumb=thumb, as_document=True,
                         sender=sender,
                     )
-                    await post_priority_sticker(target)
+                    await post_priority_sticker(target, sender)
 
                 await report("🚀 Uploading episode card and video to the new Telegram channel…")
                 try:
