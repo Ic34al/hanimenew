@@ -22,7 +22,7 @@ from .media import FFmpeg
 from .uploader import TelegramPublisher
 
 LOG = logging.getLogger("hanimenew")
-WORKER_BUILD = "hentaihaven-host-fallback-lock-recovery-20261204-v9"
+WORKER_BUILD = "hentaihaven-utc-recovery-aniworld58-20261204-v10"
 KEY_RE = re.compile(r"^hh:([A-Za-z0-9-]{1,80}):([1-9][0-9]{0,2})$")
 
 
