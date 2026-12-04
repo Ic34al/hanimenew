@@ -64,16 +64,17 @@ class AniWorldHentaiHavenProvider:
 
     @classmethod
     def _load_series_sync(cls, value: str, selected_path: str | None = None):
-        HentaiHavenSeries = cls._models()
-        # HentaiHaven is the catalogue/source site, not a stream hoster.
-        # Selecting the literal "HentaiHaven" can strand downloads on one
-        # unavailable mirror. Prefer a real hoster and configure ordered
-        # fallback across the hosters supported by the downloader.
+        # Set these before importing AniWorld: its config module reads process
+        # environment at import time, not when the episode download starts.
         os.environ.setdefault("ANIWORLD_PROVIDER", os.getenv("HENTAIHAVEN_HOSTER", "VOE"))
         os.environ.setdefault(
             "ANIWORLD_PROVIDER_FALLBACK_ORDER",
             "VOE,Filemoon,Doodstream,MegaKino,Gupload,Vidara,Vidmoly,Vidoza",
         )
+        HentaiHavenSeries = cls._models()
+        # HentaiHaven is the catalogue/source site, not a stream hoster.
+        # Select a real hoster and let AniWorld try the configured fallback
+        # order for this same episode if the preferred hoster is unavailable.
         kwargs = {
             "selected_language": "English Sub",
             "selected_provider": os.getenv("HENTAIHAVEN_HOSTER", "VOE"),
