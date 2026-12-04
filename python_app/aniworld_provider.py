@@ -23,7 +23,9 @@ class AniWorldHentaiHavenProvider:
     # Keep the fallback order explicit and deterministic. Hosting environments
     # often retain stale ANIWORLD_* variables from older deployments; setdefault()
     # silently preserved those values and could disable the intended hoster chain.
-    # Keep the chain to the best-supported direct stream extractors. A hoster\n    # fallback only helps when the HentaiHaven episode actually lists that hoster.\n    HOSTER_FALLBACK_ORDER = "VOE,Filemoon,Doodstream,MegaKino"
+    # Keep the chain to the best-supported direct stream extractors. A hoster
+    # fallback only helps when the HentaiHaven episode actually lists that hoster.
+    HOSTER_FALLBACK_ORDER = "VOE,Filemoon,Doodstream,MegaKino"
     SUPPORTED_HOSTERS = {
         "VOE", "Filemoon", "Doodstream", "MegaKino", "Gupload",
         "MoflixClick", "Vidara", "Vidmoly", "Vidoza",
