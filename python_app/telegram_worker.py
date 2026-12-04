@@ -113,6 +113,7 @@ class HanimeNewWorker:
         force: bool = False,
         auto_create: bool = False,
         series_hint: str | None = None,
+        progress=None,
     ):
         if not KEY_RE.fullmatch(key):
             raise ValueError("Use hh:<series-slug>:<episode-number>.")
@@ -138,36 +139,46 @@ class HanimeNewWorker:
                     "source_lookup_started",
                     {"provider": "AniWorld Downloader / HentaiHaven"},
                 )
-                resolved = await self.provider.resolve(key, workdir)
-                meta = self._metadata(resolved["title"], resolved["fallback"])
-                raw_video = await self.provider.download(resolved["episode"])
-                final_video = await self.ffmpeg.remux_or_encode(
-                    raw_video,
-                    workdir,
-                    quality=os.getenv("VIDEO_QUALITY", "720"),
+                async def report(stage: str):
+                    if progress is not None:
+                        try:
+                            await progress(stage)
+                        except Exception:
+                            LOG.warning("Could not update Telegram upload progress message")
+
+                await report("🔎 Resolving the HentaiHaven episode page and video source…")
+                # The upstream scraper performs synchronous network requests in a worker
+                # thread. Bound the wait so a blocked host cannot leave the callback
+                # displaying an endless 'resolving' message.
+                resolved = await asyncio.wait_for(
+                    self.provider.resolve(key, workdir), timeout=150
                 )
+                meta = self._metadata(resolved["title"], resolved["fallback"])
 
+                # Create and map the destination immediately after metadata/source
+                # resolution, not after a potentially long video download/encode.
                 invite_link = (mapping or {}).get("inviteLink") or ""
-                if destination and not invite_link and self.user:
-                    try:
-                        invite_link = await self.user.export_chat_invite_link(destination)
-                        await self.db.save_mapping(key, destination, invite_link=invite_link)
-                    except Exception:
-                        LOG.warning("Could not refresh invite link for mapped destination %s", destination)
-
                 if not destination:
-                    created = await self.publisher.create_dedicated_channel(
-                        str(meta.get("title") or resolved["title"]),
-                        str(meta.get("synopsis") or "")[:255],
-                        os.getenv("BOT_USERNAME", ""),
+                    await report("🛠 Creating your dedicated Telegram channel and adding the bot…")
+                    created = await asyncio.wait_for(
+                        self.publisher.create_dedicated_channel(
+                            str(meta.get("title") or resolved["title"]),
+                            str(meta.get("synopsis") or "")[:255],
+                            os.getenv("BOT_USERNAME", ""),
+                        ),
+                        timeout=90,
                     )
                     destination = created["channel_id"]
                     invite_link = created["invite_link"]
                     await self.db.save_mapping(key, destination, invite_link=invite_link)
-
+                    await self.db.log(
+                        key, "dedicated_channel_created", {"channelId": destination}
+                    )
                     if series_hint:
                         try:
-                            series_data = await self.provider.series(series_hint)
+                            series_data = await asyncio.wait_for(
+                                self.provider.series(series_hint), timeout=90
+                            )
                             for item in series_data.get("episodes") or []:
                                 await self.db.save_mapping(
                                     self.provider.episode_key(series_hint, item["number"]),
@@ -176,10 +187,28 @@ class HanimeNewWorker:
                                 )
                         except Exception:
                             LOG.exception("Could not pre-map every episode to the new channel")
-                    await self.db.log(
-                        key, "dedicated_channel_created", {"channelId": destination}
-                    )
+                elif not invite_link and self.user:
+                    try:
+                        invite_link = await self.user.export_chat_invite_link(destination)
+                        await self.db.save_mapping(key, destination, invite_link=invite_link)
+                    except Exception:
+                        LOG.warning("Could not refresh invite link for mapped destination %s", destination)
 
+                await report("📥 Channel is ready. Downloading the episode video and audio…")
+                raw_video = await asyncio.wait_for(
+                    self.provider.download(resolved["episode"]), timeout=5400
+                )
+                await report("🎞 Download finished. Preparing the Telegram video with FFmpeg…")
+                final_video = await asyncio.wait_for(
+                    self.ffmpeg.remux_or_encode(
+                        raw_video,
+                        workdir,
+                        quality=os.getenv("VIDEO_QUALITY", "720"),
+                    ),
+                    timeout=7200,
+                )
+
+                await report("🖼 Preparing episode card and Telegram thumbnail…")
                 poster = meta.get("poster") or meta.get("thumbnail") or ""
                 episode_label = str(
                     resolved.get("fallback", {}).get("episode_label")
@@ -246,6 +275,7 @@ class HanimeNewWorker:
                     )
                     await post_priority_sticker(target)
 
+                await report("🚀 Uploading episode card and video to the new Telegram channel…")
                 try:
                     await post_episode(destination)
                 except Exception:
@@ -263,6 +293,7 @@ class HanimeNewWorker:
                 await self.db.finish_job(
                     key, "completed", channelId=destination, fileName=final_video.name
                 )
+                await report("✅ Episode uploaded successfully.")
                 await self.db.log(
                     key,
                     "upload_completed",
@@ -453,22 +484,39 @@ class HanimeNewWorker:
                         "Resolving HentaiHaven source with AniWorld Downloader, "
                         "downloading, and preparing the Telegram upload…"
                     )
+                    async def update_progress(text: str):
+                        await status_message.edit_text(text)
+
                     destination = await self.upload_episode(
                         key,
                         query.from_user.id,
                         auto_create=True,
                         series_hint=slug,
+                        progress=update_progress,
                     )
                     await status_message.edit_text(
-                        f"Upload completed. Destination: <code>{html.escape(destination)}</code>",
+                        f"✅ Upload completed. Destination: <code>{html.escape(destination)}</code>",
                         parse_mode=ParseMode.HTML,
                     )
             except Exception as exc:
                 LOG.exception("AniWorld HentaiHaven selection failed")
-                await query.answer("Selection failed; see bot reply.", show_alert=True)
-                await query.message.reply_text(
-                    f"Selection failed: {html.escape(str(exc)[:500])}"
-                )
+                if "status_message" in locals():
+                    detail = html.escape(str(exc)[:650])
+                    try:
+                        await status_message.edit_text(
+                            f"❌ <b>Upload stopped:</b> {detail}",
+                            parse_mode=ParseMode.HTML,
+                        )
+                    except Exception:
+                        await query.message.reply_text(f"Upload stopped: {detail}")
+                else:
+                    try:
+                        await query.answer("Selection failed; see bot reply.", show_alert=True)
+                    except Exception:
+                        pass
+                    await query.message.reply_text(
+                        f"Selection failed: {html.escape(str(exc)[:500])}"
+                    )
 
         @self.bot.on_message(filters.command(["upload", "test"]))
         async def upload(_, message):
