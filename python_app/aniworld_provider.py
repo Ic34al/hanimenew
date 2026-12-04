@@ -23,10 +23,7 @@ class AniWorldHentaiHavenProvider:
     # Keep the fallback order explicit and deterministic. Hosting environments
     # often retain stale ANIWORLD_* variables from older deployments; setdefault()
     # silently preserved those values and could disable the intended hoster chain.
-    HOSTER_FALLBACK_ORDER = (
-        "VOE,Filemoon,Doodstream,MegaKino,Gupload,"
-        "MoflixClick,Vidara,Vidmoly,Vidoza"
-    )
+    # Keep the chain to the best-supported direct stream extractors. A hoster\n    # fallback only helps when the HentaiHaven episode actually lists that hoster.\n    HOSTER_FALLBACK_ORDER = "VOE,Filemoon,Doodstream,MegaKino"
     SUPPORTED_HOSTERS = {
         "VOE", "Filemoon", "Doodstream", "MegaKino", "Gupload",
         "MoflixClick", "Vidara", "Vidmoly", "Vidoza",
@@ -266,4 +263,20 @@ class AniWorldHentaiHavenProvider:
         except Exception as exc:
             if isinstance(exc, ProviderError):
                 raise
-            raise ProviderError(f"HentaiHaven download failed: {type(exc).__name__}: {exc}") from exc
+            detail = f"{type(exc).__name__}: {exc}"
+            lowered = detail.lower()
+            if "523" in lowered or "origin is unreachable" in lowered:
+                raise ProviderError(
+                    "HentaiHaven source mirror returned HTTP 523 (origin unavailable). "
+                    "This is an upstream HentaiHaven mirror outage, not a Telegram upload "
+                    "failure. The downloader has already made its single configured hoster "
+                    "pass; no repeated same-URL retries will be made. Try this episode again "
+                    "when HentaiHaven restores the mirror."
+                ) from exc
+            if "nameresolutionerror" in lowered or "failed to resolve" in lowered:
+                raise ProviderError(
+                    "HentaiHaven source mirror DNS lookup failed. The selected mirror hostname "
+                    "does not resolve from the hosting server; this must be corrected by the "
+                    "source site or its mirror routing."
+                ) from exc
+            raise ProviderError(f"HentaiHaven download failed: {detail}") from exc
