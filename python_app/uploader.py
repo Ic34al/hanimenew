@@ -47,17 +47,20 @@ class TelegramPublisher:
         except Exception as exc:
             raise RuntimeError(f"Channel {channel.id} was created but bot setup failed: {exc}") from exc
 
-    async def send_card(self, chat_id: int | str, photo: Path, caption: str):
-        return await self.bot.send_photo(
+    async def send_card(self, chat_id: int | str, photo: Path, caption: str,
+                        sender: Client | None = None):
+        client = sender or self.bot
+        return await client.send_photo(
             chat_id, str(photo), caption=caption, parse_mode="html",
         )
 
     async def send_video(self, chat_id: int | str, video: Path, caption: str,
-                         thumb: Path | None = None, as_document: bool = False):
+                         thumb: Path | None = None, as_document: bool = False,
+                         sender: Client | None = None):
         size = video.stat().st_size
         if size >= 2_000_000_000:
             raise RuntimeError("Video is at or above Telegram's 2 GB per-file limit.")
-        sender = self.bot
+        sender = sender or self.bot
         # Telegram's hosted Bot API upload limit is much lower than MTProto.
         # Use the separately authorized Pyrogram user session for large media.
         cloud_limit = 48 * 1024 * 1024
