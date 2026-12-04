@@ -101,7 +101,7 @@ class HentaiApiProvider:
             path = urlparse(url).path.lower()
             hls = "hls" in fmt or "mpegurl" in fmt or path.endswith((".m3u8",".m3u"))
             if "iframe" in fmt or "subtitle" in fmt or path.endswith((".srt",".vtt")): continue
-            if not (hls or "mp4" in fmt or "video/" in fmt or path.endswith((".mp4",".webm",".mkv",".mov",".mpd",".ts"))): continue
+            if not (hls or "mp4" in fmt or "video/" in fmt or item.get("quality") or item.get("height") or path.endswith((".mp4",".webm",".mkv",".mov",".mpd",".ts"))): continue
             headers = item.get("headers") if isinstance(item.get("headers"),dict) else {}
             headers = {str(k):str(v) for k,v in headers.items() if isinstance(v,(str,int,float))}
             headers.setdefault("User-Agent", HentaiApiProvider.UA)
