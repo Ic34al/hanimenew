@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, patch
 
 from python_app.hentaihaven_provider import HentaiHavenError, HentaiHavenProvider
 
@@ -111,3 +111,18 @@ class HentaiHavenPrimaryWorkflowTests(unittest.IsolatedAsyncioTestCase):
             HentaiHavenProvider.normalize_series_slug(
                 "https://example.com/watch/overflow/"
             )
+
+
+    async def test_search_ranks_exact_series_title_before_related_title(self):
+        rows = [
+            {"title": "Overflow Hentai", "url": "https://hentaihaven.xxx/watch/overflow-hentai/"},
+            {"title": "Overflow", "url": "https://hentaihaven.xxx/watch/overflow/"},
+        ]
+        provider = HentaiHavenProvider()
+        with patch.object(
+            HentaiHavenProvider, "_models",
+            return_value=(object, lambda _query, limit=8: rows),
+        ):
+            results = await provider.search("Overflow")
+        self.assertEqual(results[0]["slug"], "overflow")
+        self.assertEqual(results[0]["title"], "Overflow")
