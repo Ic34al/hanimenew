@@ -6,6 +6,7 @@ import unittest
 from python_app.telegram_worker import KEY_RE, split_series_episode_title, normalized_title_score, HanimeNewWorker
 from python_app.database import Database
 from python_app.providers import HanimeProvider, WatchHentaiProvider
+from python_app.hentai_api import HentaiApiProvider
 from python_app.media import hanime_format_selector, _looks_like_html
 import hashlib
 
@@ -37,6 +38,21 @@ class EpisodeKeyTests(unittest.TestCase):
     def test_hentaihaven_base64_id_is_disabled(self):
         encoded = base64.b64encode(b"series-slug/episode-01").decode()
         self.assertIsNone(KEY_RE.fullmatch("hh:" + encoded))
+
+    def test_hentai_api_provider_key_is_opt_in(self):
+        self.assertIsNotNone(KEY_RE.fullmatch("hentaiapi:hanime:video-slug_01"))
+        self.assertIsNotNone(KEY_RE.fullmatch("hentaiapi:oppai:video-123"))
+
+    def test_hentai_api_source_normalization_keeps_media_and_skips_iframe(self):
+        payload = {"streams": [
+            {"url": "https://cdn.example/video.mp4", "format": "mp4", "quality": "720p"},
+            {"url": "https://cdn.example/playlist.m3u8", "format": "hls"},
+            {"url": "https://player.example/embed/123", "format": "iframe"},
+        ]}
+        sources = HentaiApiProvider._sources(payload, "hanime")
+        self.assertEqual(len(sources), 2)
+        self.assertTrue(any(source["is_hls"] for source in sources))
+        self.assertTrue(all(source["headers"].get("Referer") == "https://hanime.tv/" for source in sources))
 
     def test_rejects_unknown_provider(self):
         self.assertIsNone(KEY_RE.fullmatch("anime:season-1-episode-1"))
