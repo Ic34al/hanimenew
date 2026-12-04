@@ -74,3 +74,15 @@ python -m python_app.session
 ```
 
 The GitHub Actions workflow checks Python compilation, imports, FFmpeg runtime setup, and offline unit tests. Passing those checks does not prove the deployed WatchHentai API/CDN or Telegram credentials are reachable/authorized from the hosting provider. A real test episode and test channel are still required before claiming a live upload succeeded.
+
+
+## Media integrity and source fallback
+
+The WatchHentai provider remains the primary catalogue and media source. If every WatchHentai source fails download or media validation, the Python worker may try the secondary HentaiHaven playback API using the matched series title and the episode number parsed from the WatchHentai episode slug. It refuses ambiguous series matches or missing episode numbers rather than uploading a different episode.
+
+- `HENTAIHAVEN_API_BASE` defaults to `https://haven.reyamika.eu.cc/api`.
+- HentaiHaven stream URLs are resolved immediately before download; stream/variant request headers are forwarded.
+- `MIN_EPISODE_BYTES` defaults to 262144 (256 KiB).
+- `MIN_EPISODE_DURATION_SECONDS` defaults to 10.
+- Both downloaded source and FFmpeg output must pass ffprobe checks for a real video stream, plausible dimensions, sufficient duration and minimum size. Tiny HTML/error/placeholder files are rejected before Telegram upload.
+- If both providers fail, the job is marked failed and the bulk queue reports the failed episode; it must not mark the episode completed.

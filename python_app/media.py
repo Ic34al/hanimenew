@@ -135,6 +135,45 @@ class FFmpeg:
             raise MediaError("Downloaded file contains no video stream.")
         return data
 
+    async def validate_episode_file(
+        self, path: Path, min_bytes: int | None = None,
+        min_duration: float | None = None,
+    ) -> dict:
+        """Reject HTML/error payloads and tiny/empty containers before upload."""
+        if not path.is_file():
+            raise MediaError("Downloaded episode file is missing.")
+        minimum_bytes = min_bytes or int(os.getenv("MIN_EPISODE_BYTES", str(256 * 1024)))
+        minimum_duration = min_duration or float(os.getenv("MIN_EPISODE_DURATION_SECONDS", "10"))
+        actual_bytes = path.stat().st_size
+        if actual_bytes < minimum_bytes:
+            raise MediaError(
+                f"Episode file is only {actual_bytes} bytes; minimum is {minimum_bytes} bytes."
+            )
+        info = await self.probe(path)
+        video = next(x for x in info.get("streams", []) if x.get("codec_type") == "video")
+        duration_values = [
+            info.get("format", {}).get("duration"),
+            video.get("duration"),
+        ]
+        duration = 0.0
+        for value in duration_values:
+            try:
+                duration = float(value)
+            except (TypeError, ValueError):
+                continue
+            if duration > 0:
+                break
+        if duration < minimum_duration:
+            raise MediaError(
+                f"Episode duration is {duration:.2f}s; minimum is {minimum_duration:.0f}s."
+            )
+        width, height = int(video.get("width") or 0), int(video.get("height") or 0)
+        if width < 144 or height < 144:
+            raise MediaError(
+                f"Invalid episode dimensions {width}x{height}; refusing placeholder media."
+            )
+        return info
+
     async def remux_or_encode(self, source: Path, folder: Path, quality: str = "720",
                               force_encode: bool = False) -> Path:
         quality = str(quality)
@@ -160,7 +199,5 @@ class FFmpeg:
                 "-crf", crf, "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", audio,
                 "-c:s", "copy", "-max_muxing_queue_size", "1024", str(output),
             ])
-        if not output.exists() or output.stat().st_size < 1024:
-            raise MediaError("FFmpeg produced no valid output.")
-        await self.probe(output)
+        await self.validate_episode_file(output)
         return output

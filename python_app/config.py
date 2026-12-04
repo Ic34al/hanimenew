@@ -36,6 +36,9 @@ class Settings:
     watchhentai_api_base: str = os.getenv(
         "WATCHHENTAI_API_BASE", "https://watchhentai-api.vercel.app/api"
     ).strip()
+    hentaihaven_api_base: str = os.getenv(
+        "HENTAIHAVEN_API_BASE", "https://haven.reyamika.eu.cc/api"
+    ).strip()
     log_channel: str = os.getenv(
         "LOG_CHANNEL_ID", os.getenv("LOG_CHANNEL", "")
     ).strip()

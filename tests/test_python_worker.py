@@ -175,7 +175,11 @@ class BulkDownloadSinglePassTests(unittest.IsolatedAsyncioTestCase):
                 __import__("python_app.telegram_worker", fromlist=["HanimeNewWorker"]).HanimeNewWorker
             )
             worker.provider = provider
-            with self.assertRaisesRegex(RuntimeError, "WatchHentai download failed"):
+            from unittest.mock import AsyncMock
+            worker.hentaihaven = SimpleNamespace(
+                download_episode=AsyncMock(side_effect=RuntimeError("fallback unavailable"))
+            )
+            with self.assertRaisesRegex(RuntimeError, "WatchHentai:"):
                 await worker._download_episode_once(
                     "watchhentai:test-series-episode-1-id-01", {"episode": object()}
                 )
@@ -192,7 +196,7 @@ class BulkDownloadSinglePassTests(unittest.IsolatedAsyncioTestCase):
 
             async def download(self, episode):
                 self.download_calls += 1
-                self.target.write_bytes(b"x" * 2048)
+                self.target.write_bytes(b"x" * (2 * 1024 * 1024))
                 return self.target
 
         with tempfile.TemporaryDirectory() as folder:
@@ -202,6 +206,8 @@ class BulkDownloadSinglePassTests(unittest.IsolatedAsyncioTestCase):
                 __import__("python_app.telegram_worker", fromlist=["HanimeNewWorker"]).HanimeNewWorker
             )
             worker.provider = provider
+            from unittest.mock import AsyncMock
+            worker.ffmpeg = SimpleNamespace(validate_episode_file=AsyncMock(return_value={}))
             path, resolved = await worker._download_episode_once(
                 "watchhentai:test-series-episode-1-id-01", {"episode": object(), "title": "Test"}
             )

@@ -15,6 +15,7 @@ from pyrogram.enums import ParseMode
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 from .watchhentai_provider import WatchHentaiProvider
+from .hentaihaven_provider import HentaiHavenProvider
 from .cards import make_episode_card, make_video_thumb
 from .config import Settings
 from .database import Database
@@ -57,6 +58,7 @@ class HanimeNewWorker:
 
         self.db = Database(settings.mongo_url)
         self.provider = WatchHentaiProvider(settings.watchhentai_api_base)
+        self.hentaihaven = HentaiHavenProvider(settings.hentaihaven_api_base)
         self.ffmpeg = FFmpeg(threads=int(os.getenv("FFMPEG_THREADS", "2")))
         self.publisher = TelegramPublisher(self.bot, self.user)
         self._active = asyncio.Semaphore(1)
@@ -213,18 +215,42 @@ class HanimeNewWorker:
         Re-fetching the same mirror URL cannot repair a blocked/dead upstream
         page and only delays the queue. Single and bulk uploads share this path.
         """
+        watch_error = None
         try:
             raw_video = await asyncio.wait_for(
                 self.provider.download(initial_resolved), timeout=5400
             )
+            await self.ffmpeg.validate_episode_file(raw_video)
+            return raw_video, initial_resolved
         except Exception as exc:
+            watch_error = exc
+            LOG.warning(
+                "WatchHentai media failed validation/download for %s; trying HentaiHaven fallback: %s",
+                key, exc,
+            )
+
+        try:
+            episode_slug = str(initial_resolved.get("episode_slug") or self.provider.parse_key(key))
+            raw_video = await asyncio.wait_for(
+                self.hentaihaven.download_episode(
+                    str(initial_resolved.get("title") or ""),
+                    episode_slug,
+                    Path(initial_resolved["output_dir"]),
+                ),
+                timeout=5400,
+            )
+            await self.ffmpeg.validate_episode_file(raw_video)
+            fallback_resolved = dict(initial_resolved)
+            fallback = dict(fallback_resolved.get("fallback") or {})
+            fallback["media_source"] = "HentaiHaven fallback"
+            fallback_resolved["fallback"] = fallback
+            return raw_video, fallback_resolved
+        except Exception as fallback_error:
             raise RuntimeError(
-                f"WatchHentai download failed for {key}: "
-                f"{type(exc).__name__}: {str(exc)[:500]}"
-            ) from exc
-        if not raw_video.is_file() or raw_video.stat().st_size < 1024:
-            raise RuntimeError("WatchHentai returned an empty or missing MP4 file.")
-        return raw_video, initial_resolved
+                f"Episode media unavailable for {key}. "
+                f"WatchHentai: {type(watch_error).__name__}: {str(watch_error)[:350]}; "
+                f"HentaiHaven fallback: {type(fallback_error).__name__}: {str(fallback_error)[:350]}"
+            ) from fallback_error
 
     async def _job_heartbeat(self, key: str) -> None:
         """Keep long downloads/encodes/uploads from looking like abandoned jobs."""
@@ -348,6 +374,7 @@ class HanimeNewWorker:
                     ),
                     timeout=7200,
                 )
+                await self.ffmpeg.validate_episode_file(final_video)
 
                 await report("🖼 Preparing episode card and Telegram thumbnail…")
                 poster = meta.get("poster") or meta.get("thumbnail") or ""

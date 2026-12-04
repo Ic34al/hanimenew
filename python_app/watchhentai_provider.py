@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, quote, unquote, urljoin, urlparse
 
 import aiohttp
 
-from .media import download_video
+from .media import FFmpeg, download_video
 
 LOG = logging.getLogger("hanimenew.watchhentai")
 
@@ -37,6 +37,7 @@ class WatchHentaiProvider:
 
     def __init__(self, api_base: str | None = None):
         self.api_base = (api_base or self.DEFAULT_API_BASE).strip().rstrip("/")
+        self.ffmpeg = FFmpeg()
         parsed = urlparse(self.api_base)
         if (
             parsed.scheme not in {"https", "http"}
@@ -284,7 +285,7 @@ class WatchHentaiProvider:
             "src", "file", "url", "downloadurl", "originalsrc", "alternatesrc"
         }
 
-        def add(candidate, label="Video source", mime=""):
+        def add(candidate, label="Video source", mime="", source_headers=None):
             url = cls._public_http_url(candidate)
             if not url or url in seen:
                 return
@@ -318,6 +319,7 @@ class WatchHentaiProvider:
                 "src": url,
                 "type": media_type,
                 "label": str(label or "Video source"),
+                "headers": source_headers if isinstance(source_headers, dict) else {},
             })
 
         def scan(value, inherited_mime="", depth=0):
@@ -333,9 +335,10 @@ class WatchHentaiProvider:
                     or value.get("mime") or inherited_mime or ""
                 )
                 label = str(value.get("label") or value.get("quality") or "Video source")
+                source_headers = value.get("headers") if isinstance(value.get("headers"), dict) else {}
                 for key, candidate in value.items():
                     if key.lower() in candidate_keys and isinstance(candidate, str):
-                        add(candidate, label if label != "Video source" else key, local_type)
+                        add(candidate, label if label != "Video source" else key, local_type, source_headers)
                         try:
                             embedded = parse_qs(urlparse(unquote(candidate)).query).get("source", [""])[0]
                             if embedded:
@@ -589,14 +592,13 @@ class WatchHentaiProvider:
                     download_video(
                         url,
                         str(attempt_dir),
-                        headers=headers,
+                        headers={**headers, **(source.get("headers") or {})},
                         referer=self.SITE_BASE + "/",
                     ),
                     timeout=2400,
                 )
-                if path.is_file() and path.stat().st_size >= 1024:
-                    return path
-                raise ProviderError("WatchHentai source downloaded an empty file.")
+                await self.ffmpeg.validate_episode_file(path)
+                return path
             except Exception as exc:
                 host = urlparse(url).hostname or "unknown host"
                 detail = f"{host} ({source.get('label') or 'source'}): {type(exc).__name__}: {exc}"
