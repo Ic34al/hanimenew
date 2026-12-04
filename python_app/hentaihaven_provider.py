@@ -246,8 +246,7 @@ class HentaiHavenProvider:
 
         def run():
             import ffmpeg
-            from aniworld.config import new_http_session
-            from aniworld.models.common import hls
+            import certifi\n            import niquests\n            from aniworld.models.common import hls
 
             stream_url = str(episode.stream_url)
             headers = {
