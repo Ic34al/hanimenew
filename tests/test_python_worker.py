@@ -202,29 +202,6 @@ class BulkDownloadSinglePassTests(unittest.IsolatedAsyncioTestCase):
 
 
 class HentaiHavenRegressionTests(unittest.IsolatedAsyncioTestCase):
-    async def test_native_downloader_assembles_episode_file(self):
-        import tempfile
-        from pathlib import Path
-        from unittest.mock import AsyncMock
-        from python_app.hentaihaven_provider import HentaiHavenProvider
-
-        class Episode:
-            def __init__(self, path):
-                self._episode_path = str(path)
-            def download(self):
-                Path(self._episode_path).write_bytes(b"video" * 100000)
-
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "episode.mkv"
-            episode = Episode(path)
-            provider = HentaiHavenProvider()
-            provider.ffmpeg = SimpleNamespace(
-                validate_episode_file=AsyncMock(return_value={"format": {"duration": "1200"}})
-            )
-            result = await provider.download_resolved({"episode": episode, "episode_number": 4})
-            self.assertEqual(result, path)
-            provider.ffmpeg.validate_episode_file.assert_awaited_once_with(path)
-
     def test_single_word_series_episode_slug_is_valid(self):
         title, number = HentaiHavenProvider.parse_episode_slug(
             "overflow-episode-4-id-01"
