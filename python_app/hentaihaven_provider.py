@@ -90,8 +90,9 @@ class HentaiHavenProvider:
             raise HentaiHavenError("Cannot extract an exact episode number from the selected slug.")
         title_slug = clean[:match.start()].strip("-")
         title = re.sub(r"[-_]+", " ", title_slug).strip()
-        if not title or len(title.split()) < 2:
-            raise HentaiHavenError("Cannot derive a reliable series title from the selected episode slug.")
+        # Single-word series titles (for example "Overflow") are valid.
+        if not title:
+            raise HentaiHavenError("Cannot derive a series title from the selected episode slug.")
         return title, int(match.group(1))
 
     async def search(self, query: str, limit: int = 8) -> list[dict]:
@@ -302,8 +303,11 @@ class HentaiHavenProvider:
                     timeout=3600,
                 )
                 await self.ffmpeg.validate_episode_file(path)
+                episode_number = int(resolved.get("episode_number") or 0)
+                if episode_number < 1:
+                    raise HentaiHavenError("Resolved HentaiHaven episode number is missing or invalid.")
                 LOG.info(
-                    "HentaiHaven fallback supplied episode %s at %s bytes",
+                    "HentaiHaven supplied episode %s at %s bytes",
                     episode_number, path.stat().st_size,
                 )
                 return path

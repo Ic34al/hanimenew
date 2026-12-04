@@ -11,6 +11,7 @@ class InputPeerChannel:
 
 
 from python_app.watchhentai_provider import WatchHentaiProvider, ProviderError
+from python_app.hentaihaven_provider import HentaiHavenProvider, HentaiHavenError
 from pyrogram.enums import ParseMode
 from python_app.uploader import TelegramPublisher
 from python_app.telegram_worker import KEY_RE, HanimeNewWorker
@@ -198,6 +199,51 @@ class BulkDownloadSinglePassTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(path, target)
             self.assertEqual(resolved["fallback"]["media_source"], "HentaiHaven")
             worker.hentaihaven.download_resolved.assert_awaited_once()
+
+
+class HentaiHavenRegressionTests(unittest.IsolatedAsyncioTestCase):
+    def test_single_word_series_episode_slug_is_valid(self):
+        title, number = HentaiHavenProvider.parse_episode_slug(
+            "overflow-episode-4-id-01"
+        )
+        self.assertEqual(title, "overflow")
+        self.assertEqual(number, 4)
+
+    def test_multiword_series_episode_slug_is_valid(self):
+        title, number = HentaiHavenProvider.parse_episode_slug(
+            "the-lonely-snow-widow-and-the-cursed-ring-episode-7-uncensored-id-01"
+        )
+        self.assertEqual(title, "the lonely snow widow and the cursed ring")
+        self.assertEqual(number, 7)
+
+    async def test_download_resolved_returns_after_valid_download(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import AsyncMock, patch
+        import python_app.hentaihaven_provider as provider_module
+
+        with tempfile.TemporaryDirectory() as folder:
+            video = Path(folder) / "real-episode.mp4"
+            video.write_bytes(b"video" * 300000)
+            provider = HentaiHavenProvider()
+            provider.ffmpeg = SimpleNamespace(
+                validate_episode_file=AsyncMock(return_value={"format": {"duration": "1200"}})
+            )
+            resolved = {
+                "episode_number": 4,
+                "output_dir": folder,
+                "sources": [{
+                    "url": "https://cdn.example/episode.m3u8",
+                    "headers": {},
+                    "label": "720p",
+                }],
+            }
+            with patch.object(
+                provider_module, "download_video", new=AsyncMock(return_value=video)
+            ) as download:
+                result = await provider.download_resolved(resolved)
+            self.assertEqual(result, video)
+            download.assert_awaited_once()
 
 
 class WatchHentaiProviderTests(unittest.TestCase):

@@ -22,7 +22,7 @@ from .media import FFmpeg
 from .uploader import TelegramPublisher
 
 LOG = logging.getLogger("hanimenew")
-WORKER_BUILD = "hentaihaven-primary-pyrogram-20261204-v2"
+WORKER_BUILD = "hentaihaven-primary-pyrogram-20261204-v3"
 KEY_RE = re.compile(r"^watchhentai:([A-Za-z0-9-]{1,180})$")
 
 
@@ -780,7 +780,7 @@ class HanimeNewWorker:
                                 f"Completed: {len(completed)} · Failed: {len(failed)}",
                                 parse_mode=ParseMode.HTML,
                             )
-                        # Keep a short gap between WatchHentai episodes.
+                        # Keep a short gap between HentaiHaven episodes.
                         if index < len(episodes):
                             await asyncio.sleep(3)
                     summary = (
