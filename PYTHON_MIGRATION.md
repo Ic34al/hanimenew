@@ -4,26 +4,26 @@
 
 Work is isolated on migration/python-pyrogram. The existing production TypeScript worker and its deployment entry points remain unchanged. Do not deploy this branch until provider and Telegram integration tests have passed with the real deployment configuration.
 
-## Active provider: WatchHentai API only
+## Active provider: HentaiHaven only
 
-The Python worker uses the WatchHentai scraping API (`WATCHHENTAI_API_BASE_URL`, default `https://watchhentai-api.vercel.app/api`) as its only active media provider. The previous AniWorld/HentaiHaven mirror resolver is no longer used.
+The Python worker uses the AniWorld Downloader Python package to search HentaiHaven title pages, enumerate episodes, resolve available stream hosters, download media locally, and then upload through Pyrogram.
 
-- /search <title> searches WatchHentai via `/api/search?q=...`.
-- Selecting a title lists episodes via `/api/series/:slug`.
-- Selecting an episode resolves `/api/watch/:episode-slug`, selects a direct MP4 source, and downloads media bytes to the episode work directory.
-- The worker rejects embed pages, HTML, and non-MP4 responses; it does not send webpage URLs to FFmpeg. A failing upstream CDN response is reported once rather than retrying the same broken URL.
-- The worker then validates/remuxes or encodes the file with FFmpeg and uploads it through Pyrogram.
-- Selecting an episode creates a dedicated Telegram channel when no channel mapping exists; all episodes in that series are mapped to the same channel.
-- Bulk upload processes episodes sequentially and reuses that channel.
+- /search <title> searches HentaiHaven.
+- Selecting a title lists its episodes from the canonical HentaiHaven series model.
+- Single-episode and bulk uploads share the same episode resolver and one-pass downloader.
+- HentaiHaven stream hosters are attempted using the configured hoster fallback order; the worker does not switch to WatchHentai or another catalogue.
+- The worker validates that a real local video file exists before FFmpeg processing and Telegram upload.
+- A dead or blocked HentaiHaven mirror (for example HTTP 523) is an upstream availability failure. The worker must report it once for that episode and continue the bulk queue; application code cannot make a remote mirror available.
+- Bulk upload creates/reuses the dedicated channel mapping and processes episodes sequentially.
 - MongoDB retains channel mappings, upload status, retry state, and duplicate protection.
 
-No separate AniWorld HTTP service, API key, or base URL is required. AniWorld Downloader is a Python library in this integration, not a remote REST API.
+The active dependency is aniworld 5.8.0 or newer within the supported major version. Keep the package version current within major version 5 so HentaiHaven backend fixes are included.
 
 ## Removed from the active Python worker
 
-The worker retains the existing `hh:<series-slug>:<episode-number>` internal key format so saved callback IDs and MongoDB mappings remain compatible, but those keys now resolve through WatchHentai. The separate mdtahseen7/HENTAI_API adapter is not active.
+WatchHentai is not the active provider in this branch. Existing HentaiHaven hh:<series-slug>:<episode-number> keys remain the internal identifier format. The separate HENTAI_API adapter is not active in this worker.
 
-The existing TypeScript source tree and production worker were not changed. This change covers interactive search and upload; the RSS scheduler is retained but RSS auto-upload is not yet connected to this worker.
+The existing TypeScript source tree and production worker were not changed. The RSS scheduler is retained but RSS auto-upload is not yet connected to this worker.
 
 ## Configuration
 
