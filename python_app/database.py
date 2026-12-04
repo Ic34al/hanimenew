@@ -68,7 +68,7 @@ class Database:
         now = datetime.now(timezone.utc)
         # A dyno restart/kill can leave a Mongo job marked "processing"
         # forever. Reclaim only after a long lease; never steal a live job.
-        stale_before = now - timedelta(hours=12)
+        stale_before = now - timedelta(minutes=10)
         prior = await self.jobs.find_one({"slug": key})
         if prior is None:
             try:
@@ -106,6 +106,13 @@ class Database:
         if result is None:
             raise RuntimeError("This episode is already being processed.")
         return result
+
+    async def touch_job(self, key: str) -> None:
+        """Refresh the processing lease while a live download/upload is running."""
+        await self.jobs.update_one(
+            {"slug": key, "status": "processing"},
+            {"$set": {"updatedAt": datetime.now(timezone.utc)}},
+        )
 
     async def finish_job(self, key: str, status: str, **fields: Any) -> None:
         if status not in {"completed", "failed"}:
