@@ -780,7 +780,7 @@ class HanimeNewWorker:
                                 f"Completed: {len(completed)} · Failed: {len(failed)}",
                                 parse_mode=ParseMode.HTML,
                             )
-                        # Keep a short gap between HentaiHaven episodes.
+                        # Keep a short gap between WatchHentai episodes.
                         if index < len(episodes):
                             await asyncio.sleep(3)
                     summary = (

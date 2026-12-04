@@ -158,63 +158,46 @@ class ParseModeUploadTests(unittest.IsolatedAsyncioTestCase):
 
 
 class BulkDownloadSinglePassTests(unittest.IsolatedAsyncioTestCase):
-    async def test_download_is_attempted_once_without_refresh(self):
-        import tempfile
+    async def test_hentaihaven_failure_is_reported_without_watchhentai_fallback(self):
+        from unittest.mock import AsyncMock
+        from python_app.hentaihaven_provider import HentaiHavenError
 
-        class FakeProvider:
-            def __init__(self):
-                self.download_calls = 0
-
-            async def download(self, episode):
-                self.download_calls += 1
-                raise RuntimeError("source mirror fetch failed")
-
-        with tempfile.TemporaryDirectory() as folder:
-            provider = FakeProvider()
-            worker = object.__new__(
-                __import__("python_app.telegram_worker", fromlist=["HanimeNewWorker"]).HanimeNewWorker
+        worker = object.__new__(
+            __import__("python_app.telegram_worker", fromlist=["HanimeNewWorker"]).HanimeNewWorker
+        )
+        worker.hentaihaven = SimpleNamespace(
+            download_resolved=AsyncMock(side_effect=HentaiHavenError("stream unavailable"))
+        )
+        worker.ffmpeg = SimpleNamespace(validate_episode_file=AsyncMock(return_value={}))
+        with self.assertRaisesRegex(HentaiHavenError, "stream unavailable"):
+            await worker._download_episode_once(
+                "watchhentai:test-series-episode-1",
+                {"episode_slug": "test-series-episode-1", "output_dir": "/tmp", "fallback": {}},
             )
-            worker.provider = provider
-            from unittest.mock import AsyncMock
-            worker.hentaihaven = SimpleNamespace(
-                download_episode=AsyncMock(side_effect=RuntimeError("fallback unavailable"))
-            )
-            with self.assertRaisesRegex(RuntimeError, "WatchHentai:"):
-                await worker._download_episode_once(
-                    "watchhentai:test-series-episode-1-id-01", {"episode": object()}
-                )
-            self.assertEqual(provider.download_calls, 1)
+        worker.hentaihaven.download_resolved.assert_awaited_once()
 
-    async def test_download_returns_valid_file_on_first_attempt(self):
+    async def test_hentaihaven_download_returns_valid_file(self):
         import tempfile
         from pathlib import Path
-
-        class FakeProvider:
-            def __init__(self, target):
-                self.target = target
-                self.download_calls = 0
-
-            async def download(self, episode):
-                self.download_calls += 1
-                self.target.write_bytes(b"x" * (2 * 1024 * 1024))
-                return self.target
+        from unittest.mock import AsyncMock
 
         with tempfile.TemporaryDirectory() as folder:
             target = Path(folder) / "episode.mkv"
-            provider = FakeProvider(target)
+            target.write_bytes(b"x" * (2 * 1024 * 1024))
             worker = object.__new__(
                 __import__("python_app.telegram_worker", fromlist=["HanimeNewWorker"]).HanimeNewWorker
             )
-            worker.provider = provider
-            from unittest.mock import AsyncMock
+            worker.hentaihaven = SimpleNamespace(
+                download_resolved=AsyncMock(return_value=target)
+            )
             worker.ffmpeg = SimpleNamespace(validate_episode_file=AsyncMock(return_value={}))
             path, resolved = await worker._download_episode_once(
-                "watchhentai:test-series-episode-1-id-01", {"episode": object(), "title": "Test"}
+                "watchhentai:test-series-episode-1",
+                {"episode_slug": "test-series-episode-1", "output_dir": folder, "fallback": {}},
             )
             self.assertEqual(path, target)
-            self.assertEqual(resolved["title"], "Test")
-            self.assertEqual(provider.download_calls, 1)
-
+            self.assertEqual(resolved["fallback"]["media_source"], "HentaiHaven")
+            worker.hentaihaven.download_resolved.assert_awaited_once()
 
 
 class WatchHentaiProviderTests(unittest.TestCase):
