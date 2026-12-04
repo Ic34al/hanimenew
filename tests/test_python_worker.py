@@ -5,6 +5,11 @@ import unittest
 from types import SimpleNamespace
 
 
+class InputPeerChannel:
+    def __init__(self, access_hash):
+        self.access_hash = access_hash
+
+
 from python_app.aniworld_provider import AniWorldHentaiHavenProvider
 from python_app.telegram_worker import KEY_RE
 
@@ -41,7 +46,7 @@ class ChannelPeerRecoveryTests(unittest.IsolatedAsyncioTestCase):
 
         async def resolve_peer(self, chat_id):
             peer = await self.storage.get_peer_by_id(chat_id)
-            return SimpleNamespace(access_hash=peer.access_hash)
+            return InputPeerChannel(peer.access_hash)
 
     async def test_uses_active_account_hash_not_creator_account_mongo_hash(self):
         worker = object.__new__(__import__(
