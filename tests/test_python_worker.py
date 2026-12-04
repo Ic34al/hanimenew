@@ -11,6 +11,8 @@ class InputPeerChannel:
 
 
 from python_app.aniworld_provider import AniWorldHentaiHavenProvider
+from pyrogram.enums import ParseMode
+from python_app.uploader import TelegramPublisher
 from python_app.telegram_worker import KEY_RE
 
 
@@ -104,6 +106,55 @@ class ChannelPeerRecoveryTests(unittest.IsolatedAsyncioTestCase):
             await worker._prepare_channel_sender(
                 "-1001234567890", prefer_user=True, access_hash=987654321
             )
+
+
+
+class ParseModeUploadTests(unittest.IsolatedAsyncioTestCase):
+    class FakeClient:
+        def __init__(self):
+            self.calls = []
+
+        async def send_photo(self, *args, **kwargs):
+            self.calls.append(("photo", args, kwargs))
+            return True
+
+        async def send_document(self, **kwargs):
+            self.calls.append(("document", (), kwargs))
+            return True
+
+        async def send_video(self, **kwargs):
+            self.calls.append(("video", (), kwargs))
+            return True
+
+    async def test_send_card_uses_pyrogram_html_enum(self):
+        client = self.FakeClient()
+        publisher = TelegramPublisher(client)
+        result = await publisher.send_card(
+            "-1001234567890", __import__("pathlib").Path("/tmp/card.jpg"),
+            "<b>Episode</b>",
+        )
+        self.assertTrue(result)
+        method, _, kwargs = client.calls[0]
+        self.assertEqual(method, "photo")
+        self.assertIs(kwargs["parse_mode"], ParseMode.HTML)
+
+    async def test_send_document_uses_pyrogram_html_enum(self):
+        import tempfile
+        from pathlib import Path
+
+        client = self.FakeClient()
+        publisher = TelegramPublisher(client, client)
+        with tempfile.TemporaryDirectory() as tmp:
+            video = Path(tmp) / "episode.mp4"
+            video.write_bytes(b"fake-video")
+            result = await publisher.send_video(
+                "-1001234567890", video, "<b>Episode</b>", as_document=True,
+                sender=client,
+            )
+        self.assertTrue(result)
+        method, _, kwargs = client.calls[0]
+        self.assertEqual(method, "document")
+        self.assertIs(kwargs["parse_mode"], ParseMode.HTML)
 
 
 class DefaultProviderTests(unittest.TestCase):
