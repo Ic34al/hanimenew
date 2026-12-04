@@ -64,3 +64,8 @@ Keep the live TypeScript worker deployed until all integration tests pass.
 ### FFmpeg on Heroku
 
 The Python worker installs a platform-matched FFmpeg and FFprobe runtime through `static-ffmpeg` on first use. No Heroku apt buildpack or manually installed system FFmpeg is required. The dyno needs outbound HTTPS access on first startup so the package can fetch its executable bundle.
+
+
+### Private-channel peer recovery
+
+Pyrogram session strings use in-memory peer storage, which is empty when a Heroku worker process starts. The uploader therefore persists each dedicated channel's Telegram access hash in the MongoDB channel mapping (`accessHash`) when the channel is created. Before posting, it restores that peer record into the active Pyrogram session's storage. Older mappings without an access hash attempt recovery from the user's dialogs; if the creating account cannot see the channel, the worker stops with an actionable error rather than calling `send_photo` with an unknown peer.
