@@ -383,10 +383,9 @@ class HentaiHavenStreamSourceTests(unittest.TestCase):
 
     def test_download_tries_each_direct_source_once_until_one_creates_a_video(self):
         import tempfile
-        import types
-        import sys
         from pathlib import Path
         from unittest.mock import patch
+        from aniworld.models.common import common as common_module
 
         class FakeModel:
             def __init__(self, path):
@@ -408,30 +407,25 @@ class HentaiHavenStreamSourceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             target = Path(folder) / "episode.mkv"
             model = FakeModel(target)
-            common_module = types.ModuleType("aniworld.models.common.common")
-            common_module.SINGLE_ATTEMPT_PROVIDERS = frozenset()
-            common_module._cleanup_episode_download = lambda item: None
-            common_module._remove_episode_dirs = lambda item: None
-            with patch.dict(sys.modules, {
-                "aniworld.models.common.common": common_module,
-            }), patch.object(
-                AniWorldHentaiHavenProvider,
-                "_stream_candidates",
-                return_value=[
-                    "https://dead.example/video/master.m3u8",
-                    "https://working.example/video/master.m3u8",
-                ],
-            ):
-                result = AniWorldHentaiHavenProvider._download_sync({
-                    "episode": model, "output_dir": folder,
-                })
+            original_single_attempt = common_module.SINGLE_ATTEMPT_PROVIDERS
+            try:
+                with patch.object(
+                    AniWorldHentaiHavenProvider,
+                    "_stream_candidates",
+                    return_value=[
+                        "https://dead.example/video/master.m3u8",
+                        "https://working.example/video/master.m3u8",
+                    ],
+                ):
+                    result = AniWorldHentaiHavenProvider._download_sync({
+                        "episode": model, "output_dir": folder,
+                    })
 
-            self.assertEqual(result, target)
-            self.assertEqual(len(model.calls), 2)
-            self.assertEqual(
-                common_module.SINGLE_ATTEMPT_PROVIDERS,
-                frozenset({"HentaiHaven"}),
-            )
+                self.assertEqual(result, target)
+                self.assertEqual(len(model.calls), 2)
+                self.assertIn("HentaiHaven", common_module.SINGLE_ATTEMPT_PROVIDERS)
+            finally:
+                common_module.SINGLE_ATTEMPT_PROVIDERS = original_single_attempt
 
 
 class DefaultProviderTests(unittest.TestCase):
