@@ -277,7 +277,9 @@ class HanimeNewWorker:
                 # thread. Bound the wait so a blocked host cannot leave the callback
                 # displaying an endless 'resolving' message.
                 resolved = await asyncio.wait_for(
-                    self.hentaihaven.resolve_episode(key.split(":", 1)[-1], workdir),
+                    self.hentaihaven.resolve_episode(
+                        key.split(":", 1)[-1], workdir, series_slug_hint=series_hint
+                    ),
                     timeout=180,
                 )
                 meta = self._metadata(resolved["title"], resolved["fallback"])
