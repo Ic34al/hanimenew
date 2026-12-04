@@ -264,7 +264,13 @@ class HentaiHavenProvider:
             def doh_session():
                 session = getattr(hls._thread_local, "session", None)
                 if session is None:
-                    session = new_http_session(hls._default_headers(headers))
+                    session = niquests.Session(
+                        resolver=["doh+cloudflare://"],
+                        disable_http3=True,
+                        multiplexed=False,
+                        headers=hls._default_headers(headers),
+                    )
+                    session.verify = certifi.where()
                     hls._thread_local.session = session
                 return session
 
