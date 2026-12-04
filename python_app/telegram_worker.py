@@ -106,6 +106,35 @@ class HanimeNewWorker:
             meta["genres"] = []
         return meta
 
+    async def _prepare_channel_sender(self, destination: str, prefer_user: bool):
+        """Choose a session that knows the channel peer, including after dyno restarts."""
+        sender = self.user if prefer_user and self.user else self.bot
+        # Session strings preserve authorization, not a reliable full peer cache.
+        # Rehydrate private-channel access hashes from the account's dialogs before
+        # attempting send_photo/send_document. This also covers mappings saved by
+        # earlier failed attempts and later retries/bulk episodes.
+        try:
+            wanted = int(destination)
+        except (TypeError, ValueError):
+            wanted = destination
+        try:
+            async for dialog in sender.get_dialogs():
+                chat = dialog.chat
+                if chat and chat.id == wanted:
+                    return sender, chat.id
+        except Exception:
+            LOG.exception("Could not refresh Telegram dialogs for destination %s", destination)
+        try:
+            chat = await sender.get_chat(destination)
+            return sender, chat.id
+        except Exception as exc:
+            session_name = "user" if sender is self.user else "bot"
+            raise RuntimeError(
+                f"Cannot resolve destination channel {destination} using the {session_name} "
+                f"Telegram session. Make sure that account is still a member/admin of the "
+                f"channel and that the channel appears in its Telegram dialogs. Original error: {exc}"
+            ) from exc
+
     async def upload_episode(
         self,
         key: str,
@@ -243,14 +272,14 @@ class HanimeNewWorker:
                     or "Moldy_Raptor_Hub_by_fStikBot"
                 )
 
-                # A freshly-created private channel is already in the user
-                # session's peer database, but the bot's independent Pyrogram
-                # session may not know its channel access hash yet. Post through
-                # the creating user session for that new channel to avoid
-                # PEER_ID_INVALID from the bot session.
-                channel_sender = self.user if created_by_user else self.bot
-                if channel_sender is None:
-                    raise RuntimeError("No Telegram client is available for the destination channel.")
+                # Existing MongoDB mappings may point to channels created by the
+                # user session during an earlier failed attempt. Always prefer that
+                # same account for mapped/private channels, and warm its peer cache
+                # from dialogs so retries survive Heroku dyno restarts.
+                prefer_user = bool(created_by_user or mapping)
+                channel_sender, destination = await self._prepare_channel_sender(
+                    destination, prefer_user
+                )
 
                 async def post_priority_sticker(target: str, sender) -> None:
                     try:
