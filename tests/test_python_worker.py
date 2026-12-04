@@ -39,6 +39,10 @@ class ChannelPeerRecoveryTests(unittest.IsolatedAsyncioTestCase):
                 )
                 yield SimpleNamespace(chat=SimpleNamespace(id=self.chat_id))
 
+        async def resolve_peer(self, chat_id):
+            peer = await self.storage.get_peer_by_id(chat_id)
+            return SimpleNamespace(access_hash=peer.access_hash)
+
     async def test_uses_active_account_hash_not_creator_account_mongo_hash(self):
         worker = object.__new__(__import__(
             "python_app.telegram_worker", fromlist=["HanimeNewWorker"]
