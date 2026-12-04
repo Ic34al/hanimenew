@@ -43,56 +43,64 @@ class HentaiHavenPrimaryWorkflowTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(hasattr(aniworld.models, "HentaiHavenSeries"))
         self.assertTrue(hasattr(aniworld.search, "query_hentaihaven"))
 
-    async def test_native_episode_download_uses_episode_download_method(self):
+    async def _run_mock_hls_download(self, folder, payload_size):
         import tempfile
+        import ffmpeg
+        from aniworld.models.common import hls
 
         class Episode:
-            def __init__(self, path):
-                self._episode_path = str(path)
-                self.download_called = False
+            selected_path = folder
+            stream_url = "https://media.example/master.m3u8"
 
-            def download(self):
-                self.download_called = True
-                Path(self._episode_path).write_bytes(b"episode-video" * 30000)
+        class Node:
+            def overwrite_output(self):
+                return self
+            def run(self, **kwargs):
+                output = Path(kwargs.pop("_target", target_path))
+                output.write_bytes(b"x" * payload_size)
 
-        with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "episode.mkv"
-            episode = Episode(path)
-            provider = HentaiHavenProvider()
-            provider.ffmpeg = SimpleNamespace(
-                validate_episode_file=AsyncMock(return_value={"format": {"duration": "1200"}})
-            )
+        target_path = Path(folder) / "episode-4.mkv"
+        def fake_output(*args, **kwargs):
+            class OutputNode:
+                def overwrite_output(self):
+                    return self
+                def run(self, **run_kwargs):
+                    target_path.write_bytes(b"x" * payload_size)
+            return OutputNode()
+
+        def fake_hls(*args, **kwargs):
+            video = Path(folder) / "video.ts"
+            audio = Path(folder) / "audio.ts"
+            video.write_bytes(b"video")
+            audio.write_bytes(b"audio")
+            return [video, audio]
+
+        provider = HentaiHavenProvider()
+        provider.ffmpeg = SimpleNamespace(
+            binary="ffmpeg",
+            validate_episode_file=AsyncMock(return_value={"format": {"duration": "1200"}}),
+        )
+        with patch.object(hls, "download_hls_parallel", side_effect=fake_hls), \
+             patch.object(ffmpeg, "input", return_value=SimpleNamespace(video=object(), audio=object())), \
+             patch.object(ffmpeg, "output", side_effect=fake_output):
             result = await provider.download_resolved({
-                "episode": episode,
+                "episode": Episode(),
                 "episode_number": 4,
             })
-            self.assertEqual(result, path)
-            self.assertTrue(episode.download_called)
+        return result, provider
+
+    async def test_hentaihaven_download_assembles_hls_video_and_audio(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            path, provider = await self._run_mock_hls_download(folder, 400000)
+            self.assertEqual(path.stat().st_size, 400000)
             provider.ffmpeg.validate_episode_file.assert_awaited_once_with(path)
 
-    async def test_native_downloader_rejects_tiny_placeholder_files(self):
+    async def test_hentaihaven_hls_rejects_tiny_placeholder_files(self):
         import tempfile
-
-        class Episode:
-            def __init__(self, path):
-                self._episode_path = str(path)
-
-            def download(self):
-                Path(self._episode_path).write_bytes(b"not-a-video")
-
         with tempfile.TemporaryDirectory() as folder:
-            path = Path(folder) / "episode.mkv"
-            provider = HentaiHavenProvider()
-            provider.ffmpeg = SimpleNamespace(
-                validate_episode_file=AsyncMock(return_value={})
-            )
-            with self.assertRaisesRegex(HentaiHavenError, "assembled file is invalid"):
-                await provider.download_resolved({
-                    "episode": Episode(path),
-                    "episode_number": 4,
-                })
-            provider.ffmpeg.validate_episode_file.assert_not_awaited()
-
+            with self.assertRaisesRegex(HentaiHavenError, "HLS assembly produced only"):
+                await self._run_mock_hls_download(folder, 100)
 
     def test_normalize_series_slug_accepts_canonical_url_and_raw_slug(self):
         self.assertEqual(
