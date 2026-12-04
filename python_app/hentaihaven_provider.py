@@ -20,7 +20,7 @@ class HentaiHavenError(RuntimeError):
 
 
 class HentaiHavenProvider:
-    """Secondary HentaiHaven playback fallback using its documented REST API."""
+    """Primary HentaiHaven catalogue and playback provider using its documented REST API."""
 
     DEFAULT_API_BASE = "https://haven.reyamika.eu.cc/api"
     EPISODE_RE = re.compile(r"(?:-episode|-ep)-?(\d{1,3})(?:-|$)", re.I)
@@ -78,7 +78,7 @@ class HentaiHavenProvider:
         match = re.search(r"(?:episode|ep)[- _]?(\d{1,3})", slug, re.I)
         if not match:
             raise HentaiHavenError(
-                "Cannot determine episode number from WatchHentai slug; refusing a wrong-episode fallback."
+                "Cannot determine episode number from selected episode slug; refusing to guess."
             )
         return int(match.group(1))
 
@@ -93,6 +93,71 @@ class HentaiHavenProvider:
         if not title or len(title.split()) < 2:
             raise HentaiHavenError("Cannot derive a reliable series title from the selected episode slug.")
         return title, int(match.group(1))
+
+    async def search(self, query: str, limit: int = 8) -> list[dict]:
+        payload = await self._get("/search", {"q": query, "page": 1, "pages": 5})
+        rows = self._rows(payload, "items", "results", "anime", "titles")
+        results, seen = [], set()
+        for row in rows:
+            slug = str(row.get("slug") or "").strip()
+            title = str(row.get("title") or row.get("name") or "").strip()
+            if not slug or not title or slug in seen:
+                continue
+            if not re.fullmatch(r"[A-Za-z0-9-]{1,180}", slug):
+                continue
+            seen.add(slug)
+            results.append({"slug": slug, "title": title})
+            if len(results) >= max(1, min(int(limit), 20)):
+                break
+        return results
+
+    async def series(self, slug: str) -> dict:
+        slug = str(slug or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9-]{1,180}", slug):
+            raise HentaiHavenError("Invalid HentaiHaven series slug.")
+        detail = await self._get("/anime/" + quote(slug, safe=""))
+        if not isinstance(detail, dict):
+            raise HentaiHavenError("HentaiHaven returned invalid series metadata.")
+        raw_episodes = detail.get("episodes") if isinstance(detail.get("episodes"), list) else None
+        if raw_episodes is None:
+            payload = await self._get("/anime/" + quote(slug, safe="") + "/episodes")
+            raw_episodes = self._rows(payload, "episodes", "items")
+        episodes = []
+        for index, item in enumerate(raw_episodes, 1):
+            if not isinstance(item, dict):
+                continue
+            number = self._episode_item_number(item) or index
+            episodes.append({
+                "number": number,
+                "title": str(item.get("title") or item.get("name") or f"Episode {number}"),
+                "slug": f"{slug}-episode-{number}",
+            })
+        episodes.sort(key=lambda x: x["number"])
+        return {
+            "slug": slug,
+            "title": str(detail.get("title") or slug.replace("-", " ").title()),
+            "poster": str(detail.get("posterUrl") or detail.get("poster") or ""),
+            "synopsis": str(detail.get("description") or detail.get("synopsis") or ""),
+            "genres": detail.get("genres") if isinstance(detail.get("genres"), list) else [],
+            "episodes": episodes,
+        }
+
+    @staticmethod
+    def episode_key(episode_slug: str) -> str:
+        return "watchhentai:" + str(episode_slug).strip()
+
+    @staticmethod
+    def _episode_item_number(item: dict) -> int:
+        for field in ("number", "episodeNumber", "episode", "ep"):
+            try:
+                number = int(item.get(field))
+                if number > 0:
+                    return number
+            except (TypeError, ValueError):
+                pass
+        text = " ".join(str(item.get(k) or "") for k in ("title", "name", "slug"))
+        match = re.search(r"(?:episode|ep)[\s_-]*(\d{1,3})", text, re.I)
+        return int(match.group(1)) if match else 0
 
     async def _find_series(self, title: str) -> dict:
         # Always search the clean series title, never the complete episode slug.
@@ -119,7 +184,7 @@ class HentaiHavenProvider:
         ranked.sort(key=lambda item: item[0], reverse=True)
         if ranked[0][0] < 55:
             raise HentaiHavenError(
-                "HentaiHaven search results did not confidently match the WatchHentai series title."
+                "HentaiHaven search results did not confidently match the requested series title."
             )
         if len(ranked) > 1 and ranked[0][0] == ranked[1][0]:
             raise HentaiHavenError("HentaiHaven returned ambiguous series matches; refusing the wrong series.")
