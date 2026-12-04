@@ -61,6 +61,7 @@ class HanimeNewWorker:
         self.publisher = TelegramPublisher(self.bot, self.user)
         self._active = asyncio.Semaphore(1)
         self._series_tokens: dict[str, str] = {}
+        self._episode_tokens: dict[str, str] = {}
         self._register()
 
     def _admin(self, message) -> bool:
@@ -75,6 +76,17 @@ class HanimeNewWorker:
         slug = self._series_tokens.get(token)
         if not slug:
             raise ValueError("This search result expired. Run /search again.")
+        return slug
+
+    def _episode_token(self, episode_slug: str) -> str:
+        token = hashlib.sha256(episode_slug.encode("utf-8")).hexdigest()[:12]
+        self._episode_tokens[token] = episode_slug
+        return token
+
+    def _episode_slug_from_token(self, token: str) -> str:
+        slug = self._episode_tokens.get(token)
+        if not slug:
+            raise ValueError("This episode selection expired. Open the series again.")
         return slug
 
     async def _reply_error(self, message, label: str, exc: Exception):
@@ -703,7 +715,8 @@ class HanimeNewWorker:
                         )]
                     )
                     for item in rows[:90]:
-                        callback = f"upload|wh|{token}|{item['slug']}"
+                        episode_token = self._episode_token(item["slug"])
+                        callback = f"upload|wh|{token}|{episode_token}"
                         keyboard.append(
                             [InlineKeyboardButton(
                                 f"EP {item['number']} · {item['title']}"[:60],
@@ -786,9 +799,10 @@ class HanimeNewWorker:
                     return await progress.edit_text(summary, parse_mode=ParseMode.HTML)
 
                 if action == "upload":
-                    if len(parts) != 4 or not self.provider.SLUG_RE.fullmatch(parts[3]):
+                    if len(parts) != 4 or not re.fullmatch(r"[a-f0-9]{12}", parts[3]):
                         return await query.answer("Invalid episode selection.", show_alert=True)
-                    key = self.provider.episode_key(parts[3])
+                    episode_slug = self._episode_slug_from_token(parts[3])
+                    key = self.provider.episode_key(episode_slug)
                     await query.answer("Starting episode download and upload…")
                     status_message = await query.message.reply_text(
                         "Resolving WatchHentai episode source, "

@@ -13,7 +13,7 @@ class InputPeerChannel:
 from python_app.watchhentai_provider import WatchHentaiProvider, ProviderError
 from pyrogram.enums import ParseMode
 from python_app.uploader import TelegramPublisher
-from python_app.telegram_worker import KEY_RE
+from python_app.telegram_worker import KEY_RE, HanimeNewWorker
 
 
 
@@ -472,3 +472,19 @@ class StaleUploadLeaseTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(RuntimeError, "already being processed"):
             await db.claim_job("watchhentai:series:2", 123)
         self.assertIsNone(jobs.query)
+
+
+class EpisodeCallbackTokenTests(unittest.TestCase):
+    def test_episode_callback_token_is_short_and_resolves_to_slug(self):
+        worker = object.__new__(HanimeNewWorker)
+        worker._episode_tokens = {}
+        slug = "an-episode-with-a-long-watchhentai-api-slug-id-01"
+        token = worker._episode_token(slug)
+        self.assertEqual(len(token), 12)
+        self.assertEqual(worker._episode_slug_from_token(token), slug)
+
+    def test_expired_episode_callback_token_fails_clearly(self):
+        worker = object.__new__(HanimeNewWorker)
+        worker._episode_tokens = {}
+        with self.assertRaisesRegex(ValueError, "selection expired"):
+            worker._episode_slug_from_token("0123456789ab")
