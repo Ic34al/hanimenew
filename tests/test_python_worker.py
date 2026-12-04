@@ -404,6 +404,24 @@ class StaleUploadLeaseTests(unittest.IsolatedAsyncioTestCase):
             self.update = update
             return {**self.row, "status": "processing"}
 
+    async def test_live_processing_job_heartbeat_refreshes_lease(self):
+        from datetime import datetime, timezone
+        from python_app.database import Database
+
+        jobs = self.FakeJobs({
+            "_id": "job-heartbeat", "slug": "hh:series:heartbeat",
+            "status": "processing", "updatedAt": datetime.now(timezone.utc),
+        })
+        db = object.__new__(Database)
+        db.jobs = jobs
+        await db.touch_job("hh:series:heartbeat")
+        self.assertEqual(
+            jobs.update,
+            {"$set": {"updatedAt": jobs.update["$set"]["updatedAt"]}},
+        )
+        self.assertIsNotNone(jobs.update["$set"]["updatedAt"].tzinfo)
+
+
     async def test_stale_processing_job_is_reclaimed_atomically(self):
         from datetime import datetime, timedelta, timezone
         from python_app.database import Database
