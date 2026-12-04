@@ -8,6 +8,17 @@ from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
 
+def _utc_datetime(value: datetime) -> datetime:
+    """Normalize Mongo/Python datetimes to aware UTC before comparisons.
+
+    PyMongo may decode legacy BSON dates as naive UTC depending on client
+    timezone settings. Treat naive values as UTC; convert aware values to UTC.
+    """
+    if value.tzinfo is None or value.utcoffset() is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 class Database:
     """Uses HanimeNew's existing Mongo collections and document keys."""
 
@@ -75,7 +86,7 @@ class Database:
         query = {"_id": prior["_id"], "status": status}
         if status == "processing":
             last_update = prior.get("updatedAt") or prior.get("createdAt")
-            if not isinstance(last_update, datetime) or last_update > stale_before:
+            if not isinstance(last_update, datetime) or _utc_datetime(last_update) > stale_before:
                 raise RuntimeError("This episode is already being processed.")
             # Atomic stale-lease recovery: another worker may have refreshed
             # the job after our read, so the timestamp is checked again.
