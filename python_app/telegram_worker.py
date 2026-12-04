@@ -127,19 +127,13 @@ class HanimeNewWorker:
         # peer cache with a hash persisted by another account that created the
         # channel. Refresh dialogs using THIS active sender, then read the hash
         # Pyrogram stored for that same account.
+        found_in_dialogs = False
         try:
             async for dialog in sender.get_dialogs():
                 chat = dialog.chat
                 if chat and int(chat.id) == wanted:
-                    peer = await sender.storage.get_peer_by_id(wanted)
-                    resolved_hash = int(peer.access_hash)
-                    LOG.info(
-                        "Telegram channel peer resolved from active account dialogs: "
-                        "chat_id=%s session=%s persisted_hash_ignored=%s",
-                        wanted, "user" if sender is self.user else "bot",
-                        access_hash is not None,
-                    )
-                    return sender, wanted, resolved_hash
+                    found_in_dialogs = True
+                    break
         except Exception as exc:
             LOG.exception(
                 "Could not refresh Telegram dialogs for destination %s", wanted
@@ -149,13 +143,55 @@ class HanimeNewWorker:
                 "Check that TELEGRAM_USER_SESSION is connected and can open the channel."
             ) from exc
 
-        raise RuntimeError(
-            f"Telegram channel {wanted} exists in MongoDB but is not present in the "
-            "active sender account's dialogs. The account in TELEGRAM_USER_SESSION must "
-            "be a member of this channel. Open the channel with that account, then retry. "
-            "The MongoDB accessHash is intentionally ignored because it may belong to "
-            "the account that originally created the channel."
+        if not found_in_dialogs:
+            raise RuntimeError(
+                f"Telegram channel {wanted} exists in MongoDB but is not present in the "
+                "active sender account's dialogs. The account in TELEGRAM_USER_SESSION must "
+                "be a member of this channel. Open the channel with that account, then retry. "
+                "The MongoDB accessHash is intentionally ignored because it may belong to "
+                "the account that originally created the channel."
+            )
+
+        # Preflight with the exact same Pyrogram resolver that send_photo/send_document
+        # calls internally. Do not rely on merely seeing a Chat object in dialogs.
+        try:
+            resolved_peer = await sender.resolve_peer(wanted)
+        except Exception as exc:
+            try:
+                me = await sender.get_me()
+                account = f"{me.id} (@{me.username or 'none'})"
+            except Exception:
+                account = "unknown"
+            LOG.exception(
+                "resolve_peer preflight failed: chat_id=%s active_account=%s",
+                wanted, account,
+            )
+            raise RuntimeError(
+                f"Telegram peer preflight failed for channel {wanted} using account "
+                f"{account}: {type(exc).__name__}: {str(exc)[:220]}. "
+                "The user session can open the channel UI, but Pyrogram cannot resolve "
+                "its MTProto peer. Recreate/remap the destination from this same account."
+            ) from exc
+
+        peer_type = type(resolved_peer).__name__
+        if peer_type != "InputPeerChannel":
+            raise RuntimeError(
+                f"Telegram resolved channel {wanted} to unexpected peer type {peer_type}; "
+                "expected InputPeerChannel."
+            )
+        resolved_hash = int(resolved_peer.access_hash)
+        try:
+            me = await sender.get_me()
+            account = f"{me.id} (@{me.username or 'none'})"
+        except Exception:
+            account = "unknown"
+        LOG.info(
+            "Telegram peer preflight passed: chat_id=%s access_hash_present=%s "
+            "active_account=%s sender=%s",
+            wanted, bool(resolved_hash), account,
+            "user" if sender is self.user else "bot",
         )
+        return sender, wanted, resolved_hash
 
     async def upload_episode(
         self,
