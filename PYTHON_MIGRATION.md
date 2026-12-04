@@ -17,11 +17,11 @@ The Python worker uses the AniWorld Downloader Python package to search HentaiHa
 - Bulk upload creates/reuses the dedicated channel mapping and processes episodes sequentially.
 - MongoDB retains channel mappings, upload status, retry state, and duplicate protection.
 
-The active dependency is aniworld 5.8.0 or newer within the supported major version. Keep the package version current within major version 5 so HentaiHaven backend fixes are included.
+The active dependency is `aniworld>=5.8.0,<6`. The worker sets `ANIWORLD_PROVIDER` and `ANIWORLD_PROVIDER_FALLBACK_ORDER` explicitly before the package is imported, overriding stale deployment values.
 
 ## Removed from the active Python worker
 
-WatchHentai is not the active provider in this branch. Existing HentaiHaven hh:<series-slug>:<episode-number> keys remain the internal identifier format. The separate HENTAI_API adapter is not active in this worker.
+HentaiHaven is the only active provider in this branch. Existing HentaiHaven hh:<series-slug>:<episode-number> keys remain the internal identifier format. The separate HENTAI_API adapter is not active in this worker.
 
 The existing TypeScript source tree and production worker were not changed. The RSS scheduler is retained but RSS auto-upload is not yet connected to this worker.
 
@@ -40,12 +40,12 @@ For automatic dedicated-channel creation and larger MTProto uploads:
 
 Optional:
 - MAIN_CHANNEL — destination for manual uploads without an episode mapping.
-- WATCHHENTAI_API_BASE_URL — optional deployed WatchHentai API base URL; defaults to `https://watchhentai-api.vercel.app/api`.\n- VIDEO_QUALITY — preferred source/output height; defaults to 720.
+- HENTAIHAVEN_HOSTER — preferred stream hoster; defaults to `VOE`. The worker forcibly applies a deterministic fallback order across supported hosters so stale deployment variables cannot disable fallback.\n- VIDEO_QUALITY — preferred source/output height; defaults to 720.
 - FFMPEG_THREADS — encoding threads; defaults to 2.
 - PRIORITY_STICKER_ID / STICKER_ID — sticker configuration.
 - TELEGRAM_CLOUD_UPLOAD_LIMIT_BYTES — threshold for using the user session; defaults to about 48 MiB.
 
-Python 3.11 or newer and FFmpeg are required for media processing. The WatchHentai API and its direct MP4 CDN must be reachable from the worker dyno.
+Python 3.11 or newer and FFmpeg are required for media processing. HentaiHaven title pages and at least one listed stream hoster must be reachable from the worker dyno. A DNS failure or upstream 523 on every offered hoster cannot be repaired by Telegram or FFmpeg.
 
 ## Verification limits
 
