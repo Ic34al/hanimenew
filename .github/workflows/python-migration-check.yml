@@ -23,15 +23,6 @@ jobs:
       - name: Compile Python modules
         run: python -m compileall -q python_app
       - name: Verify module imports
-        run: python -c "import python_app.config, python_app.database, python_app.providers, python_app.media, python_app.cards, python_app.uploader, python_app.hentai_haven, python_app.telegram_worker"
-
+        run: python -c "import python_app.config, python_app.database, python_app.media, python_app.cards, python_app.uploader, python_app.aniworld_provider, python_app.telegram_worker; from aniworld.models import HentaiHavenSeries; from aniworld.search import query_hentaihaven"
       - name: Run unit smoke tests
         run: python -m unittest discover -s tests -v
-
-      - name: Live WatchHentai API and media-byte probe
-        if: github.event_name == 'push'
-        env:
-          WATCHHENTAI_API_BASE: https://watchhentai-api.vercel.app/api
-          LIVE_PROBE_SERIES: Kegareboshi
-          LIVE_PROBE_EPISODE: "3"
-        run: python tests/live_watchhentai_probe.py
