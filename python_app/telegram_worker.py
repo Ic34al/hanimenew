@@ -368,7 +368,15 @@ class HanimeNewWorker:
                         LOG.exception("Priority sticker send failed; upload will continue")
 
                 async def post_episode(target: str, sender) -> None:
-                    await self.publisher.send_card(target, card, caption, sender=sender)
+                    try:
+                        await self.publisher.send_card(target, card, caption, sender=sender)
+                    except Exception as exc:
+                        LOG.exception("Telegram episode-card send failed: target=%s sender=%s", target, "user" if sender is self.user else "bot")
+                        raise RuntimeError(
+                            f"Telegram episode-card send failed to {target} using "
+                            f"{'user' if sender is self.user else 'bot'} sender: "
+                            f"{type(exc).__name__}: {str(exc)[:260]}"
+                        ) from exc
                     await post_priority_sticker(target, sender)
                     if invite_link:
                         await sender.send_message(
@@ -380,10 +388,19 @@ class HanimeNewWorker:
                             ),
                             disable_web_page_preview=True,
                         )
-                    await self.publisher.send_video(
-                        target, final_video, caption, thumb=thumb, as_document=True,
-                        sender=sender,
-                    )
+                    try:
+                        await self.publisher.send_video(
+                            target, final_video, caption, thumb=thumb, as_document=True,
+                            sender=sender,
+                        )
+                    except Exception as exc:
+                        LOG.exception("Telegram episode-file send failed: target=%s sender=%s bytes=%s", target, "user" if sender is self.user else "bot", final_video.stat().st_size)
+                        raise RuntimeError(
+                            f"Telegram episode-file send failed to {target} using "
+                            f"{'user' if sender is self.user else 'bot'} sender "
+                            f"({final_video.stat().st_size} bytes): "
+                            f"{type(exc).__name__}: {str(exc)[:260]}"
+                        ) from exc
                     await post_priority_sticker(target, sender)
 
                 await report("🚀 Uploading episode card and video to the new Telegram channel…")
@@ -505,13 +522,31 @@ class HanimeNewWorker:
                     stored_state = f"present ({type(stored_peer).__name__})"
                 except Exception as storage_error:
                     stored_state = f"missing ({type(storage_error).__name__})"
+                write_test_state = "NOT RUN"
+                if resolve_state.startswith("SUCCESS"):
+                    try:
+                        probe = await self.user.send_message(
+                            chat_id,
+                            "Hanime Soul temporary channel permission test."
+                        )
+                        await probe.delete()
+                        write_test_state = "SUCCESS (sent and deleted a test message)"
+                    except Exception as write_error:
+                        write_test_state = (
+                            f"FAILED ({type(write_error).__name__}: "
+                            f"{str(write_error)[:260]})"
+                        )
+                        LOG.exception(
+                            "Telegram peer write test failed for channel %s", chat_id
+                        )
                 text_report = (
-                    f"Worker build: {WORKER_BUILD}\n"
-                    f"Active user account: {me.id} (@{me.username or 'none'})\n"
-                    f"Mapped channel ID: {chat_id}\n"
-                    f"Visible in this account's dialogs: {'YES' if found else 'NO'}\n"
-                    f"Pyrogram peer storage: {stored_state}\n"
-                    f"resolve_peer(): {resolve_state}\n"
+                    f"Worker build: {WORKER_BUILD}\\n"
+                    f"Active user account: {me.id} (@{me.username or 'none'})\\n"
+                    f"Mapped channel ID: {chat_id}\\n"
+                    f"Visible in this account's dialogs: {'YES' if found else 'NO'}\\n"
+                    f"Pyrogram peer storage: {stored_state}\\n"
+                    f"resolve_peer(): {resolve_state}\\n"
+                    f"Actual send/delete test: {write_test_state}\\n"
                     "Access hash value is deliberately not displayed."
                 )
                 await message.reply_text(text_report)
