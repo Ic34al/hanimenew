@@ -22,7 +22,7 @@ from .media import FFmpeg
 from .uploader import TelegramPublisher
 
 LOG = logging.getLogger("hanimenew")
-WORKER_BUILD = "mapped-destination-strict-20261204-v3"
+WORKER_BUILD = "hentaihaven-stream-api-fallback-20261204-v13"
 KEY_RE = re.compile(r"^hh:([A-Za-z0-9-]{1,80}):([1-9][0-9]{0,2})$")
 
 
@@ -536,7 +536,7 @@ class HanimeNewWorker:
                     account_state = f"User account lookup failed: {type(account_error).__name__}."
             await message.reply_text(
                 f"Worker build: {WORKER_BUILD}\n"
-                "Default provider: HentaiHaven only (AniWorld HentaiHaven downloader).\n"
+                "Default provider: HentaiHaven only (stream API sources + fallbackSources).\n"
                 "Upload queue: ready.\n"
                 "Destination mode: strict saved channel mapping; card, sticker and video use the same verified destination.\n"
                 "Automatic fallback to another channel: disabled.\n"
