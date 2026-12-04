@@ -210,6 +210,41 @@ class BulkDownloadSinglePassTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(provider.download_calls, 1)
 
 
+class HentaiHavenDownloadPayloadContractTests(unittest.IsolatedAsyncioTestCase):
+    async def test_worker_passes_full_resolved_payload_to_provider(self):
+        class FakeProvider:
+            def __init__(self, target):
+                self.target = target
+                self.received = None
+
+            async def download(self, payload):
+                self.received = payload
+                self.target.write_bytes(b"x" * 2048)
+                return self.target
+
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / "episode.mp4"
+            provider = FakeProvider(target)
+            worker = object.__new__(
+                __import__("python_app.telegram_worker", fromlist=["HanimeNewWorker"]).HanimeNewWorker
+            )
+            worker.provider = provider
+            resolved = {
+                "episode": SimpleNamespace(),
+                "output_dir": folder,
+                "title": "Test",
+            }
+            path, returned = await worker._download_episode_once(
+                "hh:test-series:1", resolved
+            )
+            self.assertEqual(path, target)
+            self.assertIs(returned, resolved)
+            self.assertIs(provider.received, resolved)
+
+
 class CanonicalBulkEpisodeResolutionTests(unittest.TestCase):
     def test_bulk_mirror_url_is_not_used_as_episode_constructor_url(self):
         import sys
