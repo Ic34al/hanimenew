@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from pyrogram import Client
+from pyrogram.enums import ParseMode
 from pyrogram.types import ChatPrivileges
 
 
@@ -60,7 +61,7 @@ class TelegramPublisher:
                         sender: Client | None = None):
         client = sender or self.bot
         return await client.send_photo(
-            chat_id, str(photo), caption=caption, parse_mode="html",
+            chat_id, str(photo), caption=caption, parse_mode=ParseMode.HTML,
         )
 
     async def send_video(self, chat_id: int | str, video: Path, caption: str,
@@ -87,7 +88,7 @@ class TelegramPublisher:
             sender = self.user
         common = {
             "chat_id": chat_id, "video": str(video), "caption": caption,
-            "parse_mode": "html",
+            "parse_mode": ParseMode.HTML,
             "thumb": str(thumb) if thumb and thumb.exists() else None,
         }
         if as_document:
