@@ -10,7 +10,7 @@ class InputPeerChannel:
         self.access_hash = access_hash
 
 
-from python_app.aniworld_provider import AniWorldHentaiHavenProvider
+from python_app.aniworld_provider import AniWorldHentaiHavenProvider, ProviderError
 from pyrogram.enums import ParseMode
 from python_app.uploader import TelegramPublisher
 from python_app.telegram_worker import KEY_RE
@@ -384,6 +384,7 @@ class HentaiHavenStreamSourceTests(unittest.TestCase):
     def test_download_tries_each_direct_source_once_until_one_creates_a_video(self):
         import tempfile
         import types
+        import sys
         from pathlib import Path
         from unittest.mock import patch
 
