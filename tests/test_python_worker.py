@@ -281,7 +281,7 @@ class CanonicalBulkEpisodeResolutionTests(unittest.TestCase):
 
         with patch.dict("os.environ", {
             "HENTAIHAVEN_HOSTER": "VOE",
-            "ANIWORLD_PROVIDER_FALLBACK_ORDER": "VOE,Filemoon,Doodstream",
+            "ANIWORLD_PROVIDER_FALLBACK_ORDER": "VOE,Filemoon,Doodstream,MegaKino,Gupload,MoflixClick,Vidara,Vidmoly,Vidoza",
         }, clear=True), patch.dict(sys.modules, {
             "aniworld": fake_aniworld,
             "aniworld.models": fake_models,
