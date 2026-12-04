@@ -6,18 +6,18 @@ Work is isolated on migration/python-pyrogram. The existing production TypeScrip
 
 ## Active provider: HentaiHaven only
 
-The Python worker uses the AniWorld Downloader Python package to search HentaiHaven title pages, enumerate episodes, resolve available stream hosters, download media locally, and then upload through Pyrogram.
+The Python worker uses AniWorld Downloader to search HentaiHaven titles and enumerate episodes. For media it reads HentaiHaven player metadata, requests `/api/stream`, filters out HTML `indexableSource` mirror pages, and tries direct URLs from `sources` followed by `fallbackSources` before passing a downloaded file to FFmpeg and Pyrogram.
 
 - /search <title> searches HentaiHaven.
 - Selecting a title lists its episodes from the canonical HentaiHaven series model.
 - Single-episode and bulk uploads share the same episode resolver and one-pass downloader.
-- HentaiHaven stream hosters are attempted using the configured hoster fallback order; the worker does not switch to WatchHentai or another catalogue.
+- HentaiHaven stream API `sources` and `fallbackSources` are tried in order. The generic AniWorld hoster fallback list (VOE/Filemoon/etc.) does not apply to HentaiHaven's direct HLS player URLs; the worker does not switch to WatchHentai or another catalogue.
 - The worker validates that a real local video file exists before FFmpeg processing and Telegram upload.
-- A dead or blocked HentaiHaven mirror (for example HTTP 523) is an upstream availability failure. The worker must report it once for that episode and continue the bulk queue; application code cannot make a remote mirror available.
+- HTML mirror pages such as `/theme/hnt/.../f_000.html` are not treated as playable media. If one direct stream URL fails with DNS/HTTP errors, the worker tries remaining API fallback URLs once each. If all API URLs fail, that episode is reported as unavailable and bulk processing continues.
 - Bulk upload creates/reuses the dedicated channel mapping and processes episodes sequentially.
 - MongoDB retains channel mappings, upload status, and duplicate protection. Live upload jobs refresh their processing lease every 60 seconds; abandoned processing locks become reclaimable after 10 minutes.
 
-The active dependency is `aniworld>=5.8.0,<6`. The worker sets `ANIWORLD_PROVIDER` and `ANIWORLD_PROVIDER_FALLBACK_ORDER` explicitly before the package is imported, overriding stale deployment values.
+The active dependency is `aniworld>=5.8.0,<6`. The worker leaves generic `ANIWORLD_PROVIDER` hoster settings alone because HentaiHaven uses its own stream API and returns direct HLS/MP4 URLs.
 
 ## Removed from the active Python worker
 
@@ -40,7 +40,7 @@ For automatic dedicated-channel creation and larger MTProto uploads:
 
 Optional:
 - MAIN_CHANNEL — destination for manual uploads without an episode mapping.
-- HENTAIHAVEN_HOSTER — preferred stream hoster; defaults to `VOE`. The worker forcibly applies a deterministic fallback order across supported hosters so stale deployment variables cannot disable fallback.\n- VIDEO_QUALITY — preferred source/output height; defaults to 720.
+- HentaiHaven source selection is automatic: the worker uses API `sources` followed by `fallbackSources`.\n- VIDEO_QUALITY — preferred source/output height; defaults to 720.
 - FFMPEG_THREADS — encoding threads; defaults to 2.
 - PRIORITY_STICKER_ID / STICKER_ID — sticker configuration.
 - TELEGRAM_CLOUD_UPLOAD_LIMIT_BYTES — threshold for using the user session; defaults to about 48 MiB.
