@@ -11,51 +11,92 @@ from python_app.telegram_worker import KEY_RE
 
 
 class ChannelPeerRecoveryTests(unittest.IsolatedAsyncioTestCase):
-    async def test_saved_mapping_prefers_user_session_and_warms_peer(self):
-        class FakeClient:
-            def __init__(self, chat_id):
-                self.chat_id = chat_id
-                self.dialogs_called = False
+    class FakeStorage:
+        def __init__(self):
+            self.peers = {}
+            self.update_calls = []
 
-            async def get_dialogs(self):
-                self.dialogs_called = True
+        async def update_peers(self, peers):
+            self.update_calls.append(peers)
+            for peer_id, access_hash, peer_type, username, phone in peers:
+                self.peers[peer_id] = access_hash
+
+        async def get_peer_by_id(self, peer_id):
+            if peer_id not in self.peers:
+                raise KeyError(peer_id)
+            return SimpleNamespace(access_hash=self.peers[peer_id])
+
+    class FakeClient:
+        def __init__(self, chat_id=None, access_hash=0):
+            self.chat_id = chat_id
+            self.storage = ChannelPeerRecoveryTests.FakeStorage()
+            self.dialogs_called = False
+            self.access_hash = access_hash
+
+        async def get_dialogs(self):
+            self.dialogs_called = True
+            if self.chat_id is not None:
+                await self.storage.update_peers(
+                    [(self.chat_id, self.access_hash, "channel", None, None)]
+                )
                 yield SimpleNamespace(chat=SimpleNamespace(id=self.chat_id))
 
-            async def get_chat(self, chat_id):
-                raise AssertionError("get_chat should not be needed after dialog cache warmup")
-
+    async def test_mongo_access_hash_seeds_user_session_peer_cache(self):
         worker = object.__new__(__import__(
             "python_app.telegram_worker", fromlist=["HanimeNewWorker"]
         ).HanimeNewWorker)
-        user = FakeClient(-1001234567890)
-        bot = FakeClient(-1001234567890)
+        user = self.FakeClient()
+        bot = self.FakeClient()
         worker.user = user
         worker.bot = bot
 
-        sender, resolved_id = await worker._prepare_channel_sender(
+        sender, resolved_id, access_hash = await worker._prepare_channel_sender(
+            "-1001234567890", prefer_user=True, access_hash=987654321
+        )
+        self.assertIs(sender, user)
+        self.assertEqual(resolved_id, -1001234567890)
+        self.assertEqual(access_hash, 987654321)
+        self.assertEqual(user.storage.peers[-1001234567890], 987654321)
+        self.assertFalse(user.dialogs_called)
+        self.assertFalse(bot.dialogs_called)
+
+    async def test_old_mapping_recovers_access_hash_from_dialogs(self):
+        worker = object.__new__(__import__(
+            "python_app.telegram_worker", fromlist=["HanimeNewWorker"]
+        ).HanimeNewWorker)
+        user = self.FakeClient(-1001234567890, 123456789)
+        worker.user = user
+        worker.bot = self.FakeClient()
+
+        sender, resolved_id, access_hash = await worker._prepare_channel_sender(
             "-1001234567890", prefer_user=True
         )
         self.assertIs(sender, user)
         self.assertEqual(resolved_id, -1001234567890)
+        self.assertEqual(access_hash, 123456789)
         self.assertTrue(user.dialogs_called)
-        self.assertFalse(bot.dialogs_called)
 
-    async def test_unresolvable_channel_returns_actionable_error(self):
-        class FakeClient:
-            async def get_dialogs(self):
-                if False:
-                    yield None
-
-            async def get_chat(self, chat_id):
-                raise ValueError("PEER_ID_INVALID")
-
+    async def test_user_session_is_required_for_user_created_private_channel(self):
         worker = object.__new__(__import__(
             "python_app.telegram_worker", fromlist=["HanimeNewWorker"]
         ).HanimeNewWorker)
-        worker.user = FakeClient()
-        worker.bot = FakeClient()
-        with self.assertRaisesRegex(RuntimeError, "still a member/admin"):
-            await worker._prepare_channel_sender("-1001234567890", prefer_user=True)
+        worker.user = None
+        worker.bot = self.FakeClient()
+        with self.assertRaisesRegex(RuntimeError, "TELEGRAM_USER_SESSION"):
+            await worker._prepare_channel_sender(
+                "-1001234567890", prefer_user=True, access_hash=987654321
+            )
+
+    async def test_old_mapping_without_peer_in_dialogs_fails_with_repair_message(self):
+        worker = object.__new__(__import__(
+            "python_app.telegram_worker", fromlist=["HanimeNewWorker"]
+        ).HanimeNewWorker)
+        worker.user = self.FakeClient()
+        worker.bot = self.FakeClient()
+        with self.assertRaisesRegex(RuntimeError, "access hash"):
+            await worker._prepare_channel_sender(
+                "-1001234567890", prefer_user=True
+            )
 
 
 class DefaultProviderTests(unittest.TestCase):
