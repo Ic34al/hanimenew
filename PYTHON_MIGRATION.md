@@ -1,45 +1,61 @@
-# HanimeNew Python + Pyrogram migration
+# Hanime Soul Python + Pyrogram migration
 
 ## Branch safety
-This work is isolated on `migration/python-pyrogram`. The existing production TypeScript worker and its `Procfile` remain unchanged. Do not deploy this branch until provider and Telegram integration tests have passed with the real deployment configuration.
 
-## Implemented in this branch
-- Pyrogram/Pyrofork Telegram bot entry point and admin command handlers.
-- H-anime search across Hanime, WatchHentai and HentaiHaven.
-- WatchHentai series/episode listing and HentaiHaven series/episode listing.
-- Episode resolution for the three providers, MAL metadata enrichment, poster/card generation, FFmpeg media processing and Telegram posting.
-- MongoDB duplicate protection and intentional repost support.
-- Per-episode channel mappings and dedicated channel creation through a separately authorized Pyrogram user session.
-- Mapped-channel failure fallback to `MAIN_CHANNEL`.
-- GitHub Actions syntax/import checks and unit smoke tests.
+Work is isolated on migration/python-pyrogram. The existing production TypeScript worker and its deployment entry points remain unchanged. Do not deploy this branch until provider and Telegram integration tests have passed with the real deployment configuration.
 
-## Not yet proven / remaining parity work
-A passing GitHub Actions run proves only Python compilation, module imports and local unit tests. It does not verify provider availability, current provider HTML/API formats, MAL credentials, MongoDB network access, Pyrogram authorization, channel permissions, or actual media downloads/uploads.
+## Active provider: AniWorld Downloader → HentaiHaven only
 
-The Python branch is not yet a verified drop-in replacement for the TypeScript worker. In particular, compare and complete parity for:
-- WatchHentai's HTML player scraping fallback when its API does not return direct sources.
-- Rule34 provider/search endpoints and the RSS API/commands.
-- Exact original card layout and all metadata fields.
-- Original large-file upload progress, local Bot API behavior and compression fallback.
-- Dedicated-channel reuse and the original settings/mapping metadata.
-- Runtime tests using real provider responses and a private test Telegram channel.
+The Python worker uses the aniworld Python package, pinned to 5.7.0, and its HentaiHaven backend as the only active media provider.
+
+- /search <title> searches HentaiHaven through aniworld.search.query_hentaihaven.
+- Selecting a title lists its episodes using HentaiHavenSeries.
+- Selecting an episode resolves and downloads it using the upstream HentaiHaven episode model.
+- The upstream downloader handles its HLS stream, separate audio rendition, retry logic, and optional English WebVTT subtitle muxing.
+- The worker then validates/remuxes or encodes the file with FFmpeg and uploads it through Pyrogram.
+- Selecting an episode creates a dedicated Telegram channel when no channel mapping exists; all episodes in that series are mapped to the same channel.
+- Bulk upload processes episodes sequentially and reuses that channel.
+- MongoDB retains channel mappings, upload status, retry state, and duplicate protection.
+
+No separate AniWorld HTTP service, API key, or base URL is required. AniWorld Downloader is a Python library in this integration, not a remote REST API.
+
+## Removed from the active Python worker
+
+The WatchHentai adapter, the separate mdtahseen7/HENTAI_API adapter, the previous standalone HentaiHaven scraper, Hanime-specific extractor, and MyAnimeList enrichment are no longer imported or exposed by the Python worker. The Python migration branch accepts only hh:<series-slug>:<episode-number> episode keys.
+
+The existing TypeScript source tree and production worker were not changed.
 
 ## Configuration
-The worker requires `TELEGRAM_BOT_TOKEN`, `MONGODB_URL`, `TELEGRAM_ADMIN_IDS`, `API_ID` (or `TELEGRAM_USER_API_ID`) and `API_HASH` (or `TELEGRAM_USER_API_HASH`). Large uploads and dedicated channel creation additionally require a separately authorized Pyrogram `TELEGRAM_USER_SESSION`. A Teleproto session string is not interchangeable with a Pyrogram session string.
 
-Optional settings include `MAIN_CHANNEL`, `LOG_CHANNEL_ID`, `WATCHHENTAI_API_BASE`, `MAL_CLIENT_ID`, `HANIME_QUALITY`, `PRIORITY_STICKER_ID`, and `STICKER_ID`.
+Required:
+- TELEGRAM_BOT_TOKEN
+- MONGODB_URL
+- TELEGRAM_ADMIN_IDS (or the supported legacy ADMINS / ADMIN_IDS)
+- API_ID or TELEGRAM_USER_API_ID
+- API_HASH or TELEGRAM_USER_API_HASH
 
+For automatic dedicated-channel creation and larger MTProto uploads:
+- TELEGRAM_USER_SESSION — a valid Pyrogram user session string for an account allowed to create channels.
+- BOT_USERNAME — optional; the worker can resolve the bot username itself.
 
-### HENTAI_API test adapter
+Optional:
+- MAIN_CHANNEL — destination for manual uploads without an episode mapping.
+- VIDEO_QUALITY — output height; defaults to 720.
+- FFMPEG_THREADS — encoding threads; defaults to 2.
+- PRIORITY_STICKER_ID / STICKER_ID — sticker configuration.
+- TELEGRAM_CLOUD_UPLOAD_LIMIT_BYTES — threshold for using the user session; defaults to about 48 MiB.
 
-The Python worker includes an opt-in adapter for [mdtahseen7/HENTAI_API](https://github.com/mdtahseen7/HENTAI_API). Deploy that repository as its own Bun/Node service and set `HENTAI_API_BASE_URL` to the HTTPS base URL. Set `HENTAI_API_KEY` only if your instance requires a key. Search with `/hapisearch <hanime|hh|hentaitv|oppai> <title>`, then test a returned item with `/upload hentaiapi:<provider>:<id>`. HentaiCity has no search route in the upstream API; it requires a known ID. This adapter is opt-in and leaves the existing WatchHentai search/upload path unchanged. It extracts direct MP4/HLS candidates only; the existing downloader must still retrieve real media bytes, and HLS requires FFmpeg to fetch/merge segments. A returned URL alone is not proof of a successful download.
+The AniWorld Downloader package requires Python 3.11 or newer and FFmpeg for video downloads. Ensure FFmpeg is available in the deployment image/build environment.
+
+## Verification limits
+
+The GitHub Actions workflow checks Python compilation, imports, and offline unit tests. Those checks do not prove that HentaiHaven is reachable from the hosting provider, that a particular episode has a working stream, that FFmpeg can download it from that host, or that Telegram credentials and channel permissions are valid. A real test episode and private Telegram test channel are still required before claiming live upload success.
 
 ## Run in an isolated environment
-```bash
-python -m venv .venv
-. .venv/bin/activate
-pip install -r requirements-pyrogram.txt
-python -m python_app
-```
+
+    python -m venv .venv
+    . .venv/bin/activate
+    pip install -r requirements-pyrogram.txt
+    python -m python_app
 
 Keep the live TypeScript worker deployed until all integration tests pass.
