@@ -33,6 +33,9 @@ class Settings:
     ).strip()
     user_session: str = os.getenv("TELEGRAM_USER_SESSION", "").strip()
     main_channel: str = os.getenv("MAIN_CHANNEL", "").strip()
+    watchhentai_api_base: str = os.getenv(
+        "WATCHHENTAI_API_BASE", "https://watchhentai-api.vercel.app/api"
+    ).strip()
     log_channel: str = os.getenv(
         "LOG_CHANNEL_ID", os.getenv("LOG_CHANNEL", "")
     ).strip()

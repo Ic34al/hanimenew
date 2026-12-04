@@ -10,7 +10,7 @@ class InputPeerChannel:
         self.access_hash = access_hash
 
 
-from python_app.aniworld_provider import AniWorldHentaiHavenProvider, ProviderError
+from python_app.watchhentai_provider import WatchHentaiProvider, ProviderError
 from pyrogram.enums import ParseMode
 from python_app.uploader import TelegramPublisher
 from python_app.telegram_worker import KEY_RE
@@ -175,9 +175,9 @@ class BulkDownloadSinglePassTests(unittest.IsolatedAsyncioTestCase):
                 __import__("python_app.telegram_worker", fromlist=["HanimeNewWorker"]).HanimeNewWorker
             )
             worker.provider = provider
-            with self.assertRaisesRegex(RuntimeError, "HentaiHaven download failed"):
+            with self.assertRaisesRegex(RuntimeError, "WatchHentai download failed"):
                 await worker._download_episode_once(
-                    "hh:test-series:1", {"episode": object()}
+                    "watchhentai:test-series-episode-1-id-01", {"episode": object()}
                 )
             self.assertEqual(provider.download_calls, 1)
 
@@ -203,330 +203,176 @@ class BulkDownloadSinglePassTests(unittest.IsolatedAsyncioTestCase):
             )
             worker.provider = provider
             path, resolved = await worker._download_episode_once(
-                "hh:test-series:1", {"episode": object(), "title": "Test"}
+                "watchhentai:test-series-episode-1-id-01", {"episode": object(), "title": "Test"}
             )
             self.assertEqual(path, target)
             self.assertEqual(resolved["title"], "Test")
             self.assertEqual(provider.download_calls, 1)
 
 
-class HentaiHavenDownloadPayloadContractTests(unittest.IsolatedAsyncioTestCase):
-    async def test_worker_passes_full_resolved_payload_to_provider(self):
-        class FakeProvider:
-            def __init__(self, target):
-                self.target = target
-                self.received = None
 
-            async def download(self, payload):
-                self.received = payload
-                self.target.write_bytes(b"x" * 2048)
-                return self.target
-
-        import tempfile
-        from pathlib import Path
-
-        with tempfile.TemporaryDirectory() as folder:
-            target = Path(folder) / "episode.mp4"
-            provider = FakeProvider(target)
-            worker = object.__new__(
-                __import__("python_app.telegram_worker", fromlist=["HanimeNewWorker"]).HanimeNewWorker
-            )
-            worker.provider = provider
-            resolved = {
-                "episode": SimpleNamespace(),
-                "output_dir": folder,
-                "title": "Test",
-            }
-            path, returned = await worker._download_episode_once(
-                "hh:test-series:1", resolved
-            )
-            self.assertEqual(path, target)
-            self.assertIs(returned, resolved)
-            self.assertIs(provider.received, resolved)
-
-
-class CanonicalBulkEpisodeResolutionTests(unittest.TestCase):
-    def test_bulk_mirror_url_is_not_used_as_episode_constructor_url(self):
-        import sys
-        import types
-        from pathlib import Path
-        from unittest.mock import patch
-
-        episode = SimpleNamespace(
-            episode_number=1,
-            series_title="Test Series",
-            description="",
-            poster_url="",
-            genres=[],
-            url="https://hentaihaven.xxx/watch/test/episode-1/",
-        )
-        calls = []
-        constructor_kwargs = []
-
-        class FakeSeries:
-            def __init__(self, url, **kwargs):
-                calls.append(url)
-                constructor_kwargs.append(kwargs)
-                self.episodes = [episode]
-
-        class ForbiddenEpisode:
-            def __init__(self, *args, **kwargs):
-                raise AssertionError("mirror episode URL must not be used directly")
-
-        fake_models = types.ModuleType("aniworld.models")
-        fake_models.HentaiHavenSeries = FakeSeries
-        fake_models.HentaiHavenEpisode = ForbiddenEpisode
-        fake_aniworld = types.ModuleType("aniworld")
-        fake_aniworld.__path__ = []
-
-        with patch.dict("os.environ", {}, clear=True), patch.dict(sys.modules, {
-            "aniworld": fake_aniworld,
-            "aniworld.models": fake_models,
-        }):
-            resolved = AniWorldHentaiHavenProvider._resolve_sync(
-                "hh:test:1",
-                Path("/tmp"),
-                episode_url="https://myriver.top/theme/hnt/test/rcu/f",
-            )
-            self.assertNotIn("ANIWORLD_PROVIDER", __import__("os").environ)
-            self.assertNotIn("ANIWORLD_PROVIDER_FALLBACK_ORDER", __import__("os").environ)
-
-        self.assertEqual(calls, ["https://hentaihaven.xxx/watch/test/"])
-        self.assertEqual(constructor_kwargs[0]["selected_provider"], "HentaiHaven")
-        self.assertIs(resolved["episode"], episode)
-
-
-
-
-class HentaiHavenStreamSourceTests(unittest.TestCase):
-    def test_api_sources_replace_html_indexable_source_and_keep_fallbacks(self):
-        import sys
-        import types
-        from unittest.mock import patch
-
-        class FakeResponse:
-            def json(self):
-                return {
-                    "data": {
-                        "sources": [
-                            {"src": "https://mirror.example/theme/hnt/show/rcu/f_000.html"},
-                            {"src": "https://cdn.example/episode/master.m3u8?token=one"},
-                        ],
-                        "fallbackSources": [
-                            {"src": "https://backup.example/episode/master.m3u8?token=two"},
-                            {"src": "https://cdn.example/episode/master.m3u8?token=one"},
-                        ],
-                    }
-                }
-
-        calls = []
-        episode_module = types.ModuleType("aniworld.models.hentaihaven.episode")
-        episode_module.STREAM_API = "https://hentaihaven.xxx/api/stream/"
-        http_module = types.ModuleType("aniworld.models.hentai_tv.http")
-
-        def fake_post(url, **kwargs):
-            calls.append((url, kwargs["json"]))
-            return FakeResponse()
-
-        http_module.post_response = fake_post
-        model = SimpleNamespace(
-            _player={
-                "slug": "taboo-charming-mother4",
-                "permalink": "/watch/taboo-charming-mother/episode-4",
-                "poster": "https://hentaihaven.xxx/poster.jpg",
-                "indexableSource": "https://myriver.top/theme/hnt/taboo-charming-mother4/rcu/f_000.html",
-            },
-            url="https://hentaihaven.xxx/watch/taboo-charming-mother/episode-4",
-        )
-        with patch.dict(sys.modules, {
-            "aniworld.models.hentaihaven.episode": episode_module,
-            "aniworld.models.hentai_tv.http": http_module,
-        }):
-            candidates = AniWorldHentaiHavenProvider._stream_candidates(model)
-
-        self.assertEqual(
-            candidates,
-            [
-                "https://cdn.example/episode/master.m3u8?token=one",
-                "https://backup.example/episode/master.m3u8?token=two",
-            ],
-        )
-        self.assertEqual(calls[0][0], episode_module.STREAM_API)
-        self.assertEqual(calls[0][1]["slug"], "taboo-charming-mother4")
-
-
-
-    def test_probe_rejects_redirected_html_mirror_page(self):
-        import sys
-        import types
-        from unittest.mock import patch
-
-        class FakeResponse:
-            url = "https://eng-terragona.top/theme/hnt/show/rcu/f_000.html"
-            headers = {"Content-Type": "text/html; charset=utf-8"}
-            def iter_content(self, chunk_size):
-                yield b"<!doctype html><html><body>mirror error</body></html>"
-            def close(self):
-                pass
-
-        http_module = types.ModuleType("aniworld.models.hentai_tv.http")
-        http_module.get_response = lambda *args, **kwargs: FakeResponse()
-        with patch.dict(sys.modules, {"aniworld.models.hentai_tv.http": http_module}):
-            with self.assertRaisesRegex(ProviderError, "redirected to an HTML page"):
-                AniWorldHentaiHavenProvider._probe_media_url(
-                    "https://master-lengs.org/redirect?id=episode"
-                )
-
-    def test_probe_accepts_redirected_hls_media_url(self):
-        import sys
-        import types
-        from unittest.mock import patch
-
-        class FakeResponse:
-            url = "https://cdn.example/media/master.m3u8?token=ok"
-            headers = {"Content-Type": "application/vnd.apple.mpegurl"}
-            def iter_content(self, chunk_size):
-                yield b"#EXTM3U\\n#EXT-X-VERSION:3\\n"
-            def close(self):
-                pass
-
-        http_module = types.ModuleType("aniworld.models.hentai_tv.http")
-        http_module.get_response = lambda *args, **kwargs: FakeResponse()
-        with patch.dict(sys.modules, {"aniworld.models.hentai_tv.http": http_module}):
-            self.assertEqual(
-                AniWorldHentaiHavenProvider._probe_media_url(
-                    "https://redirect.example/start"
-                ),
-                "https://cdn.example/media/master.m3u8?token=ok",
-            )
-
-    def test_stream_api_failure_is_clear_when_only_indexable_url_is_html(self):
-        import sys
-        import types
-        from unittest.mock import patch
-
-        class BrokenResponse:
-            def json(self):
-                raise ValueError("invalid JSON")
-
-        episode_module = types.ModuleType("aniworld.models.hentaihaven.episode")
-        episode_module.STREAM_API = "https://hentaihaven.xxx/api/stream/"
-        http_module = types.ModuleType("aniworld.models.hentai_tv.http")
-        http_module.post_response = lambda *args, **kwargs: BrokenResponse()
-        model = SimpleNamespace(
-            _player={
-                "slug": "taboo-charming-mother4",
-                "indexableSource": "https://myriver.top/theme/hnt/show/rcu/f_000.html",
-            },
-            url="https://hentaihaven.xxx/watch/taboo-charming-mother/",
-        )
-        with patch.dict(sys.modules, {
-            "aniworld.models.hentaihaven.episode": episode_module,
-            "aniworld.models.hentai_tv.http": http_module,
-        }):
-            with self.assertRaisesRegex(ProviderError, "HTML indexableSource"):
-                AniWorldHentaiHavenProvider._stream_candidates(model)
-
-    def test_download_tries_each_direct_source_once_until_one_creates_a_video(self):
-        import tempfile
-        from pathlib import Path
-        from unittest.mock import patch
-        from aniworld.models.common import common as common_module
-
-        class FakeModel:
-            def __init__(self, path):
-                self._episode_path = path
-                self.url = "https://hentaihaven.xxx/watch/example/episode-1"
-                self.__dict__["stream_url"] = None
-                self.calls = []
-
-            def _clear_stream_url_cache(self):
-                self.__dict__.pop("stream_url", None)
-
-            def download(self):
-                # The dead first source is rejected by preflight, so FFmpeg's
-                # downloader is only invoked for the already-validated second URL.
-                self.calls.append(self.__dict__["stream_url"])
-                self._episode_path.parent.mkdir(parents=True, exist_ok=True)
-                self._episode_path.write_bytes(b"x" * 2048)
-
-        with tempfile.TemporaryDirectory() as folder:
-            target = Path(folder) / "episode.mkv"
-            model = FakeModel(target)
-            original_single_attempt = common_module.SINGLE_ATTEMPT_PROVIDERS
-            try:
-                with patch.object(
-                    AniWorldHentaiHavenProvider,
-                    "_stream_candidates",
-                    return_value=[
-                        "https://dead.example/video/master.m3u8",
-                        "https://working.example/video/master.m3u8",
-                    ],
-                ), patch.object(
-                    AniWorldHentaiHavenProvider,
-                    "_probe_media_url",
-                    side_effect=[
-                        OSError("DNS lookup failed"),
-                        "https://working.example/video/master.m3u8",
-                    ],
-                ):
-                    result = AniWorldHentaiHavenProvider._download_sync({
-                        "episode": model, "output_dir": folder,
-                    })
-
-                self.assertEqual(result, target)
-                self.assertEqual(len(model.calls), 1)
-                self.assertIn("HentaiHaven", common_module.SINGLE_ATTEMPT_PROVIDERS)
-            finally:
-                common_module.SINGLE_ATTEMPT_PROVIDERS = original_single_attempt
-
-
-class DefaultProviderTests(unittest.TestCase):
-    def test_only_hentaihaven_episode_keys_are_accepted(self):
-        self.assertIsNotNone(KEY_RE.fullmatch("hh:overflow:1"))
-        self.assertIsNotNone(KEY_RE.fullmatch("hh:some-long-series-slug:99"))
-        self.assertIsNone(KEY_RE.fullmatch("watchhentai:episode-01"))
-        self.assertIsNone(KEY_RE.fullmatch("hentaiapi:hanime:video-01"))
-        self.assertIsNone(KEY_RE.fullmatch("hanime:video-01"))
-
-    def test_series_url_is_built_from_a_slug(self):
-        self.assertEqual(
-            AniWorldHentaiHavenProvider._series_url("overflow"),
-            "https://hentaihaven.xxx/watch/overflow/",
-        )
-
-    def test_series_url_accepts_only_hentaihaven_title_pages(self):
-        self.assertEqual(
-            AniWorldHentaiHavenProvider._series_url(
-                "https://hentaihaven.xxx/watch/overflow/"
-            ),
-            "https://hentaihaven.xxx/watch/overflow/",
-        )
-        with self.assertRaises(ValueError):
-            AniWorldHentaiHavenProvider._series_url(
-                "https://example.com/watch/overflow/"
-            )
-        with self.assertRaises(ValueError):
-            AniWorldHentaiHavenProvider._series_url(
-                "https://hentaihaven.xxx/embed/overflow/"
-            )
-
+class WatchHentaiProviderTests(unittest.TestCase):
     def test_episode_key_round_trip(self):
-        key = AniWorldHentaiHavenProvider.episode_key("overflow", 3)
-        self.assertEqual(key, "hh:overflow:3")
+        key = WatchHentaiProvider.episode_key("series-episode-3-id-01")
+        self.assertEqual(key, "watchhentai:series-episode-3-id-01")
         self.assertEqual(
-            AniWorldHentaiHavenProvider.parse_key(key),
-            ("overflow", 3),
+            WatchHentaiProvider.parse_key(key),
+            "series-episode-3-id-01",
         )
+        self.assertIsNotNone(KEY_RE.fullmatch(key))
 
     def test_invalid_episode_keys_are_rejected(self):
-        for key in ("hh:overflow:0", "hh:overflow:-1", "hh:bad slug:1", "wh:overflow:1"):
+        for key in (
+            "hh:series:1",
+            "hanime:video-1",
+            "watchhentai:bad slug",
+            "watchhentai:",
+        ):
             with self.assertRaises(ValueError):
-                AniWorldHentaiHavenProvider.parse_key(key)
+                WatchHentaiProvider.parse_key(key)
+
+    def test_normalizes_documented_search_items(self):
+        rows = WatchHentaiProvider._normalize_search_rows({
+            "items": [{
+                "title": "Test Series",
+                "url": "https://watchhentai.net/series/test-series-id-01/",
+                "poster": "https://watchhentai.net/poster.jpg",
+                "episodes": [{"number": 1}],
+            }]
+        })
+        self.assertEqual(rows[0]["slug"], "test-series-id-01")
+        self.assertEqual(rows[0]["title"], "Test Series")
+
+    def test_collects_player_sources_and_rejects_site_page(self):
+        sources = WatchHentaiProvider._collect_video_sources({
+            "player": {
+                "src": "https://cdn.example/episode.mp4",
+                "type": "mp4",
+                "sources": [
+                    {
+                        "src": "https://cdn.example/episode-1080p.mp4",
+                        "type": "video/mp4",
+                        "label": "1080p",
+                    },
+                    {
+                        "src": "https://watchhentai.net/videos/episode-1-id-01/",
+                        "type": "video/mp4",
+                        "label": "fake",
+                    },
+                ],
+            }
+        })
+        self.assertEqual(
+            [item["src"] for item in sources],
+            [
+                "https://cdn.example/episode.mp4",
+                "https://cdn.example/episode-1080p.mp4",
+            ],
+        )
+
+    def test_quality_order_prefers_requested_then_nearest_lower(self):
+        sources = [
+            {"src": "https://cdn.example/1080.mp4", "label": "1080p"},
+            {"src": "https://cdn.example/480.mp4", "label": "480p"},
+            {"src": "https://cdn.example/720.mp4", "label": "720p"},
+        ]
+        ordered = WatchHentaiProvider._order_sources(sources, "720")
+        self.assertEqual(
+            [item["label"] for item in ordered],
+            ["720p", "480p", "1080p"],
+        )
 
 
-if __name__ == "__main__":
-    unittest.main()
+class WatchHentaiAPITests(unittest.IsolatedAsyncioTestCase):
+    async def test_search_normalizes_api_rows(self):
+        provider = WatchHentaiProvider()
+        async def fake_get(path, params=None):
+            self.assertEqual(path, "/search")
+            self.assertEqual(params, {"q": "test"})
+            return {
+                "items": [{
+                    "title": "Test Series",
+                    "url": "https://watchhentai.net/series/test-id-01/",
+                }]
+            }
+        provider._get_json = fake_get
+        rows = await provider.search("test")
+        self.assertEqual(rows[0]["slug"], "test-id-01")
+
+    async def test_series_returns_canonical_episode_slugs(self):
+        provider = WatchHentaiProvider()
+        async def fake_get(path, params=None):
+            return {
+                "title": "Test Series",
+                "poster": "https://watchhentai.net/poster.jpg",
+                "synopsis": "A useful synopsis for a test series.",
+                "genres": [{"name": "Action"}],
+                "episodes": [{
+                    "number": 2,
+                    "title": "Episode 2",
+                    "url": "https://watchhentai.net/videos/test-series-episode-2-id-01/",
+                }],
+            }
+        provider._get_json = fake_get
+        series = await provider.series("test-series-id-01")
+        self.assertEqual(series["episodes"][0]["number"], 2)
+        self.assertEqual(
+            series["episodes"][0]["slug"],
+            "test-series-episode-2-id-01",
+        )
+        self.assertEqual(series["genres"], ["Action"])
+
+    async def test_watch_uses_direct_player_sources_before_download_fallback(self):
+        provider = WatchHentaiProvider()
+        calls = []
+        async def fake_get(path, params=None):
+            calls.append(path)
+            return {
+                "title": "Test Series – Episode 1",
+                "seriesTitle": "Test Series",
+                "episodeTitle": "Episode 1",
+                "seriesPoster": "https://watchhentai.net/poster.jpg",
+                "player": {
+                    "src": "https://cdn.example/test.mp4",
+                    "type": "mp4",
+                    "sources": [{
+                        "src": "https://cdn.example/test-720p.mp4",
+                        "type": "video/mp4",
+                        "label": "720p",
+                    }],
+                },
+            }
+        provider._get_json = fake_get
+        episode = await provider.watch("test-series-episode-1-id-01")
+        self.assertEqual(calls, ["/watch/test-series-episode-1-id-01"])
+        self.assertTrue(
+            any(source["src"].endswith("test-720p.mp4") for source in episode["sources"])
+        )
+
+    async def test_download_api_is_used_when_watch_api_has_no_media(self):
+        provider = WatchHentaiProvider()
+        calls = []
+        async def fake_get(path, params=None):
+            calls.append(path)
+            if path.startswith("/watch/"):
+                return {"title": "Test Series", "player": {"sources": []}}
+            return {
+                "title": "Test Series",
+                "sources": [{
+                    "url": "https://cdn.example/test-720p.mp4",
+                    "label": "720p",
+                }],
+            }
+        provider._get_json = fake_get
+        episode = await provider.watch("test-series-episode-1-id-01")
+        self.assertEqual(
+            calls,
+            [
+                "/watch/test-series-episode-1-id-01",
+                "/download/test-series-episode-1-id-01",
+            ],
+        )
+        self.assertEqual(len(episode["sources"]), 1)
 
 
 class StaleUploadLeaseTests(unittest.IsolatedAsyncioTestCase):
@@ -554,12 +400,12 @@ class StaleUploadLeaseTests(unittest.IsolatedAsyncioTestCase):
         from python_app.database import Database
 
         jobs = self.FakeJobs({
-            "_id": "job-heartbeat", "slug": "hh:series:heartbeat",
+            "_id": "job-heartbeat", "slug": "watchhentai:series:heartbeat",
             "status": "processing", "updatedAt": datetime.now(timezone.utc),
         })
         db = object.__new__(Database)
         db.jobs = jobs
-        await db.touch_job("hh:series:heartbeat")
+        await db.touch_job("watchhentai:series:heartbeat")
         self.assertEqual(
             jobs.update,
             {"$set": {"updatedAt": jobs.update["$set"]["updatedAt"]}},
@@ -573,12 +419,12 @@ class StaleUploadLeaseTests(unittest.IsolatedAsyncioTestCase):
 
         stale = datetime.now(timezone.utc) - timedelta(hours=13)
         jobs = self.FakeJobs({
-            "_id": "job-1", "slug": "hh:series:1",
+            "_id": "job-1", "slug": "watchhentai:series:1",
             "status": "processing", "updatedAt": stale,
         })
         db = object.__new__(Database)
         db.jobs = jobs
-        result = await db.claim_job("hh:series:1", 123)
+        result = await db.claim_job("watchhentai:series:1", 123)
         self.assertEqual(result["status"], "processing")
         self.assertEqual(jobs.query["status"], "processing")
         self.assertIn("$lte", jobs.query["updatedAt"])
@@ -590,12 +436,12 @@ class StaleUploadLeaseTests(unittest.IsolatedAsyncioTestCase):
 
         stale = (datetime.now(timezone.utc) - timedelta(hours=13)).replace(tzinfo=None)
         jobs = self.FakeJobs({
-            "_id": "job-naive", "slug": "hh:series:naive",
+            "_id": "job-naive", "slug": "watchhentai:series:naive",
             "status": "processing", "updatedAt": stale,
         })
         db = object.__new__(Database)
         db.jobs = jobs
-        result = await db.claim_job("hh:series:naive", 123)
+        result = await db.claim_job("watchhentai:series:naive", 123)
         self.assertEqual(result["status"], "processing")
         self.assertEqual(jobs.query["status"], "processing")
 
@@ -605,24 +451,24 @@ class StaleUploadLeaseTests(unittest.IsolatedAsyncioTestCase):
 
         recent = datetime.now(timezone.utc).replace(tzinfo=None)
         jobs = self.FakeJobs({
-            "_id": "job-naive-recent", "slug": "hh:series:naive-recent",
+            "_id": "job-naive-recent", "slug": "watchhentai:series:naive-recent",
             "status": "processing", "updatedAt": recent,
         })
         db = object.__new__(Database)
         db.jobs = jobs
         with self.assertRaisesRegex(RuntimeError, "already being processed"):
-            await db.claim_job("hh:series:naive-recent", 123)
+            await db.claim_job("watchhentai:series:naive-recent", 123)
 
     async def test_recent_processing_job_is_not_stolen(self):
         from datetime import datetime, timezone
         from python_app.database import Database
 
         jobs = self.FakeJobs({
-            "_id": "job-2", "slug": "hh:series:2",
+            "_id": "job-2", "slug": "watchhentai:series:2",
             "status": "processing", "updatedAt": datetime.now(timezone.utc),
         })
         db = object.__new__(Database)
         db.jobs = jobs
         with self.assertRaisesRegex(RuntimeError, "already being processed"):
-            await db.claim_job("hh:series:2", 123)
+            await db.claim_job("watchhentai:series:2", 123)
         self.assertIsNone(jobs.query)

@@ -23,6 +23,6 @@ jobs:
       - name: Compile Python modules
         run: python -m compileall -q python_app
       - name: Verify module imports
-        run: python -c "import python_app.config, python_app.database, python_app.media, python_app.cards, python_app.uploader, python_app.aniworld_provider, python_app.scheduler, python_app.telegram_worker"
+        run: python -c "import python_app.config, python_app.database, python_app.media, python_app.cards, python_app.uploader, python_app.watchhentai_provider, python_app.scheduler, python_app.telegram_worker"
       - name: Run unit smoke tests
         run: python -m unittest discover -s tests -v

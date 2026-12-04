@@ -14,7 +14,7 @@ from pyrogram import Client, filters
 from pyrogram.enums import ParseMode
 from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
-from .aniworld_provider import AniWorldHentaiHavenProvider
+from .watchhentai_provider import WatchHentaiProvider
 from .cards import make_episode_card, make_video_thumb
 from .config import Settings
 from .database import Database
@@ -22,8 +22,8 @@ from .media import FFmpeg
 from .uploader import TelegramPublisher
 
 LOG = logging.getLogger("hanimenew")
-WORKER_BUILD = "hentaihaven-final-media-probe-20261204-v14"
-KEY_RE = re.compile(r"^hh:([A-Za-z0-9-]{1,80}):([1-9][0-9]{0,2})$")
+WORKER_BUILD = "watchhentai-api-pyrogram-20261204-v1"
+KEY_RE = re.compile(r"^watchhentai:([A-Za-z0-9-]{1,180})$")
 
 
 class HanimeNewWorker:
@@ -56,7 +56,7 @@ class HanimeNewWorker:
                 )
 
         self.db = Database(settings.mongo_url)
-        self.provider = AniWorldHentaiHavenProvider()
+        self.provider = WatchHentaiProvider(settings.watchhentai_api_base)
         self.ffmpeg = FFmpeg(threads=int(os.getenv("FFMPEG_THREADS", "2")))
         self.publisher = TelegramPublisher(self.bot, self.user)
         self._active = asyncio.Semaphore(1)
@@ -196,7 +196,7 @@ class HanimeNewWorker:
     async def _download_episode_once(
         self, key: str, initial_resolved: dict,
     ) -> tuple[Path, dict]:
-        """Download one HentaiHaven episode using its canonical episode model.
+        """Download one WatchHentai episode using its canonical episode model.
 
         Re-fetching the same mirror URL cannot repair a blocked/dead upstream
         page and only delays the queue. Single and bulk uploads share this path.
@@ -207,11 +207,11 @@ class HanimeNewWorker:
             )
         except Exception as exc:
             raise RuntimeError(
-                f"HentaiHaven download failed for {key}: "
+                f"WatchHentai download failed for {key}: "
                 f"{type(exc).__name__}: {str(exc)[:500]}"
             ) from exc
         if not raw_video.is_file() or raw_video.stat().st_size < 1024:
-            raise RuntimeError("HentaiHaven returned an empty or missing MP4 file.")
+            raise RuntimeError("WatchHentai returned an empty or missing MP4 file.")
         return raw_video, initial_resolved
 
     async def _job_heartbeat(self, key: str) -> None:
@@ -234,7 +234,7 @@ class HanimeNewWorker:
         episode_url: str | None = None,
     ):
         if not KEY_RE.fullmatch(key):
-            raise ValueError("Use hh:<series-slug>:<episode-number>.")
+            raise ValueError("Use watchhentai:<series-slug>:<episode-number>.")
         mapping = await self.db.get_mapping(key)
         destination = str(
             (mapping or {}).get("channelId")
@@ -257,7 +257,7 @@ class HanimeNewWorker:
                 await self.db.log(
                     key,
                     "source_lookup_started",
-                    {"provider": "HentaiHaven downloader"},
+                    {"provider": "WatchHentai downloader"},
                 )
                 async def report(stage: str):
                     if progress is not None:
@@ -266,7 +266,7 @@ class HanimeNewWorker:
                         except Exception:
                             LOG.warning("Could not update Telegram upload progress message")
 
-                await report("🔎 Resolving the HentaiHaven episode and available video hoster…")
+                await report("🔎 Resolving the WatchHentai episode and its direct video sources…")
                 # The upstream scraper performs synchronous network requests in a worker
                 # thread. Bound the wait so a blocked host cannot leave the callback
                 # displaying an endless 'resolving' message.
@@ -307,7 +307,7 @@ class HanimeNewWorker:
                             )
                             for item in series_data.get("episodes") or []:
                                 await self.db.save_mapping(
-                                    self.provider.episode_key(series_hint, item["number"]),
+                                    self.provider.episode_key(item["slug"]),
                                     destination,
                                     invite_link=invite_link,
                                     access_hash=access_hash,
@@ -341,7 +341,7 @@ class HanimeNewWorker:
                 poster = meta.get("poster") or meta.get("thumbnail") or ""
                 episode_label = str(
                     resolved.get("fallback", {}).get("episode_label")
-                    or self.provider.parse_key(key)[1]
+                    or "Episode"
                 )
                 card = await make_episode_card(
                     str(meta.get("title") or resolved["title"]),
@@ -374,7 +374,14 @@ class HanimeNewWorker:
                 # user session during an earlier failed attempt. Always prefer that
                 # same account for mapped/private channels, and warm its peer cache
                 # from dialogs so retries survive Heroku dyno restarts.
-                prefer_user = bool(created_by_user or mapping)
+                prefer_user = bool(
+                    created_by_user
+                    or mapping
+                    or (
+                        self.user
+                        and final_video.stat().st_size > self.settings.cloud_upload_limit
+                    )
+                )
                 channel_sender, destination, access_hash = await self._prepare_channel_sender(
                     destination, prefer_user, access_hash
                 )
@@ -501,12 +508,12 @@ class HanimeNewWorker:
         async def start(_, message):
             await message.reply_text(
                 "Hanime Soul Python/Pyrogram worker.\n"
-                "/search <title> — search HentaiHaven\n"
-                "/upload hh:<series-slug>:<episode-number> — upload one episode\n"
-                "/resend hh:<series-slug>:<episode-number> — intentionally repost\n"
-                "/map hh:<series-slug>:<episode-number> <channel-id> — map destination\n"
+                "/search <title> — search WatchHentai\n"
+                "/upload watchhentai:<series-slug>:<episode-number> — upload one episode\n"
+                "/resend watchhentai:<series-slug>:<episode-number> — intentionally repost\n"
+                "/map watchhentai:<series-slug>:<episode-number> <channel-id> — map destination\n"
                 "/status — worker status\n"
-                "/peercheck hh:<series-slug>:<episode-number> — diagnose Telegram channel access"
+                "/peercheck watchhentai:<series-slug>:<episode-number> — diagnose Telegram channel access"
             )
 
         @self.bot.on_message(filters.command("status"))
@@ -536,11 +543,11 @@ class HanimeNewWorker:
                     account_state = f"User account lookup failed: {type(account_error).__name__}."
             await message.reply_text(
                 f"Worker build: {WORKER_BUILD}\n"
-                "Default provider: HentaiHaven only (stream API sources + fallbackSources).\n"
+                "Default provider: WatchHentai only (watch API → download API → same-site media extraction).\n"
                 "Upload queue: ready.\n"
                 "Destination mode: strict saved channel mapping; card, sticker and video use the same verified destination.\n"
                 "Automatic fallback to another channel: disabled.\n"
-                "Run /peercheck hh:<series-slug>:<episode-number> to test mapped-channel visibility, peer resolution and send permission.\n"
+                "Run /peercheck watchhentai:<series-slug>:<episode-number> to test mapped-channel visibility, peer resolution and send permission.\n"
                 + user_state + "\n" + account_state
             )
 
@@ -556,11 +563,11 @@ class HanimeNewWorker:
             args = message.command[1:]
             if len(args) != 1:
                 return await message.reply_text(
-                    "Usage: /peercheck hh:<series-slug>:<episode-number>"
+                    "Usage: /peercheck watchhentai:<episode-slug>"
                 )
             key = args[0].strip()
             if not KEY_RE.fullmatch(key):
-                return await message.reply_text("Invalid episode key. Example: /peercheck hh:overflow:1")
+                return await message.reply_text("Invalid episode key. Example: /peercheck watchhentai:overflow-episode-1-id-01")
             try:
                 mapping = await self.db.get_mapping(key)
                 if not mapping or not mapping.get("channelId"):
@@ -632,7 +639,7 @@ class HanimeNewWorker:
             if not self._admin(message):
                 return await message.reply_text("Not authorized.")
             status_message = await message.reply_text(
-                f"🔎 Searching HentaiHaven for <b>{html.escape(query_text)}</b>…",
+                f"🔎 Searching WatchHentai for <b>{html.escape(query_text)}</b>…",
                 parse_mode=ParseMode.HTML,
             )
             try:
@@ -642,7 +649,7 @@ class HanimeNewWorker:
                 buttons = []
                 for item in results:
                     token = self._series_token(item["slug"])
-                    callback = f"series|hh|{token}"
+                    callback = f"series|wh|{token}"
                     buttons.append(
                         [InlineKeyboardButton(
                             ("▶ " + str(item["title"]))[:60],
@@ -651,21 +658,21 @@ class HanimeNewWorker:
                     )
                 if not buttons:
                     return await status_message.edit_text(
-                        f"No HentaiHaven matches found for <b>{html.escape(query_text)}</b>.",
+                        f"No WatchHentai matches found for <b>{html.escape(query_text)}</b>.",
                         parse_mode=ParseMode.HTML,
                     )
                 await status_message.edit_text(
-                    f"📚 <b>HentaiHaven results:</b> {html.escape(query_text)}\n"
+                    f"📚 <b>WatchHentai results:</b> {html.escape(query_text)}\n"
                     "Choose a title to view its episodes. The selected episode will be "
-                    "downloaded from HentaiHaven and uploaded to Telegram.",
+                    "downloaded from WatchHentai and uploaded to Telegram.",
                     parse_mode=ParseMode.HTML,
                     reply_markup=InlineKeyboardMarkup(buttons),
                     disable_web_page_preview=True,
                 )
             except Exception as exc:
-                LOG.exception("HentaiHaven /search failed")
+                LOG.exception("WatchHentai /search failed")
                 await status_message.edit_text(
-                    f"HentaiHaven search failed: {html.escape(str(exc)[:500])}"
+                    f"WatchHentai search failed: {html.escape(str(exc)[:500])}"
                 )
 
         @self.bot.on_callback_query(filters.regex(r"^(series|upload|bulk)\|"))
@@ -675,8 +682,8 @@ class HanimeNewWorker:
             try:
                 parts = (query.data or "").split("|", 3)
                 action, provider, token = parts[:3]
-                if provider != "hh":
-                    return await query.answer("Only HentaiHaven is enabled.", show_alert=True)
+                if provider != "wh":
+                    return await query.answer("Only WatchHentai is enabled.", show_alert=True)
                 try:
                     slug = self._series_slug_from_token(token)
                 except ValueError as exc:
@@ -688,7 +695,7 @@ class HanimeNewWorker:
                     if not rows:
                         return await query.answer("No episodes found.", show_alert=True)
                     keyboard = []
-                    bulk_callback = f"bulk|hh|{token}"
+                    bulk_callback = f"bulk|wh|{token}"
                     keyboard.append(
                         [InlineKeyboardButton(
                             f"⬇️ Upload ALL {len(rows)} episodes",
@@ -696,7 +703,7 @@ class HanimeNewWorker:
                         )]
                     )
                     for item in rows[:90]:
-                        callback = f"upload|hh|{token}|{item['number']}"
+                        callback = f"upload|wh|{token}|{item['slug']}"
                         keyboard.append(
                             [InlineKeyboardButton(
                                 f"EP {item['number']} · {item['title']}"[:60],
@@ -716,7 +723,7 @@ class HanimeNewWorker:
                     episodes = series.get("episodes") or []
                     if not episodes:
                         return await query.answer("This title has no episodes.", show_alert=True)
-                    await query.answer("Starting sequential HentaiHaven upload queue…")
+                    await query.answer("Starting sequential WatchHentai upload queue…")
                     progress = await query.message.reply_text(
                         f"📥 Starting all {len(episodes)} episodes of "
                         f"<b>{html.escape(series['title'])}</b>. Uploading sequentially "
@@ -726,7 +733,7 @@ class HanimeNewWorker:
                     completed = []
                     failed = []
                     for index, item in enumerate(episodes, 1):
-                        key = self.provider.episode_key(slug, item["number"])
+                        key = self.provider.episode_key(item["slug"])
                         episode_error = None
 
                         async def bulk_stage(stage: str):
@@ -765,7 +772,7 @@ class HanimeNewWorker:
                                 f"Completed: {len(completed)} · Failed: {len(failed)}",
                                 parse_mode=ParseMode.HTML,
                             )
-                        # Keep a short gap between HentaiHaven episodes.
+                        # Keep a short gap between WatchHentai episodes.
                         if index < len(episodes):
                             await asyncio.sleep(3)
                     summary = (
@@ -779,13 +786,12 @@ class HanimeNewWorker:
                     return await progress.edit_text(summary, parse_mode=ParseMode.HTML)
 
                 if action == "upload":
-                    if len(parts) != 4 or not parts[3].isdigit():
+                    if len(parts) != 4 or not self.provider.SLUG_RE.fullmatch(parts[3]):
                         return await query.answer("Invalid episode selection.", show_alert=True)
-                    episode_number = int(parts[3])
-                    key = self.provider.episode_key(slug, episode_number)
+                    key = self.provider.episode_key(parts[3])
                     await query.answer("Starting episode download and upload…")
                     status_message = await query.message.reply_text(
-                        "Resolving HentaiHaven episode source, "
+                        "Resolving WatchHentai episode source, "
                         "downloading, and preparing the Telegram upload…"
                     )
                     async def update_progress(text: str):
@@ -803,7 +809,7 @@ class HanimeNewWorker:
                         parse_mode=ParseMode.HTML,
                     )
             except Exception as exc:
-                LOG.exception("HentaiHaven selection failed")
+                LOG.exception("WatchHentai selection failed")
                 if "status_message" in locals():
                     detail = html.escape(str(exc)[:650])
                     try:
@@ -829,11 +835,11 @@ class HanimeNewWorker:
             key = " ".join(message.command[1:]).strip()
             if not KEY_RE.fullmatch(key):
                 return await message.reply_text(
-                    "Usage: /upload hh:<series-slug>:<episode-number>\n"
-                    "Example: /upload hh:overflow:1"
+                    "Usage: /upload watchhentai:<episode-slug>\n"
+                    "Example: /upload watchhentai:overflow-episode-1-id-01"
                 )
             status_message = await message.reply_text(
-                "Resolving HentaiHaven video, downloading and preparing upload…"
+                "Resolving WatchHentai video, downloading and preparing upload…"
             )
             try:
                 destination = await self.upload_episode(key, message.from_user.id)
@@ -851,7 +857,7 @@ class HanimeNewWorker:
             key = " ".join(message.command[1:]).strip()
             if not KEY_RE.fullmatch(key):
                 return await message.reply_text(
-                    "Usage: /resend hh:<series-slug>:<episode-number>"
+                    "Usage: /resend watchhentai:<episode-slug>"
                 )
             try:
                 destination = await self.upload_episode(
@@ -868,7 +874,7 @@ class HanimeNewWorker:
             args = message.command[1:]
             if len(args) != 2 or not KEY_RE.fullmatch(args[0]):
                 return await message.reply_text(
-                    "Usage: /map hh:<series-slug>:<episode-number> <channel-id>"
+                    "Usage: /map watchhentai:<episode-slug> <channel-id>"
                 )
             try:
                 await self.db.save_mapping(args[0], args[1])
@@ -888,7 +894,7 @@ class HanimeNewWorker:
                 self.user = None
                 self.publisher.user = None
         await self.bot.start()
-        LOG.info("Hanime Soul worker started; default media source is HentaiHaven downloader.")
+        LOG.info("Hanime Soul worker started; default media source is WatchHentai downloader.")
         await asyncio.Event().wait()
 
     async def stop(self):

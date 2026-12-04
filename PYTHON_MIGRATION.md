@@ -1,71 +1,73 @@
 # Hanime Soul Python + Pyrogram migration
 
-## Branch safety
+## Active episode source: WatchHentai only
 
-Work is isolated on migration/python-pyrogram. The existing production TypeScript worker and its deployment entry points remain unchanged. Do not deploy this branch until provider and Telegram integration tests have passed with the real deployment configuration.
+The Python/Pyrogram worker uses the WatchHentai API as its only catalogue and media provider.
 
-## Active provider: HentaiHaven only
+- `/search <title>` searches WatchHentai and returns matching series.
+- Selecting a series lists its canonical episodes from `/api/series/:slug`.
+- Single-episode and full-series uploads are supported. Bulk uploads run sequentially in ascending episode-number order.
+- Episode job and mapping keys use `watchhentai:<episode-slug>`, matching the key format already used by the TypeScript worker.
+- Media resolution tries WatchHentai `/api/watch/:slug` player sources first, then `/api/download/:slug`, then direct extraction from WatchHentai's own episode/download pages.
+- Only real media URLs are accepted. WatchHentai HTML pages, JWPlayer iframe pages, and download landing pages are not treated as playable video files.
+- If all WatchHentai media URLs fail, the episode is marked failed and the bulk queue continues. The worker does not fall back to Hanime, HentaiHaven, AniWorld, or another catalogue.
+- Source selection prefers `VIDEO_QUALITY` and then tries the remaining available resolutions in nearest-lower/next-higher order.
+- Downloaded media is validated, processed with FFmpeg, and posted through Pyrogram. Existing Telegram channel mapping, duplicate protection, upload status, resend, peer preflight, and upload heartbeats remain enabled.
 
-The Python worker uses AniWorld Downloader to search HentaiHaven titles and enumerate episodes. For media it reads HentaiHaven player metadata, requests `/api/stream`, filters out HTML `indexableSource` mirror pages, and tries direct URLs from `sources` followed by `fallbackSources` before passing a downloaded file to FFmpeg and Pyrogram.
+## WatchHentai API
 
-- /search <title> searches HentaiHaven.
-- Selecting a title lists its episodes from the canonical HentaiHaven series model.
-- Single-episode and bulk uploads share the same episode resolver and one-pass downloader.
-- HentaiHaven stream API `sources` and `fallbackSources` are tried in order. The generic AniWorld hoster fallback list (VOE/Filemoon/etc.) does not apply to HentaiHaven's direct HLS player URLs; the worker does not switch to WatchHentai or another catalogue.
-- The worker validates that a real local video file exists before FFmpeg processing and Telegram upload.
-- HTML mirror pages such as `/theme/hnt/.../f_000.html` are not treated as playable media. If one direct stream URL fails with DNS/HTTP errors, the worker tries remaining API fallback URLs once each. If all API URLs fail, that episode is reported as unavailable and bulk processing continues.
-- Bulk upload creates/reuses the dedicated channel mapping and processes episodes sequentially.
-- MongoDB retains channel mappings, upload status, and duplicate protection. Live upload jobs refresh their processing lease every 60 seconds; abandoned processing locks become reclaimable after 10 minutes.
+The API base defaults to the same value used by the existing TypeScript worker:
 
-The active dependency is `aniworld>=5.8.0,<6`. The worker leaves generic `ANIWORLD_PROVIDER` hoster settings alone because HentaiHaven uses its own stream API and returns direct HLS/MP4 URLs.
+- `WATCHHENTAI_API_BASE` — defaults to `https://watchhentai-api.vercel.app/api`; set it to your own deployed API's `/api` URL when using a different deployment.
 
-## Removed from the active Python worker
+Required API routes:
 
-HentaiHaven is the only active provider in this branch. Existing HentaiHaven hh:<series-slug>:<episode-number> keys remain the internal identifier format. The separate HENTAI_API adapter is not active in this worker.
+- `GET /search?q=<title>`
+- `GET /series/<series-slug>`
+- `GET /watch/<episode-slug>`
+- `GET /download/<episode-slug>`
 
-The existing TypeScript source tree and production worker were not changed. The RSS scheduler is retained but RSS auto-upload is not yet connected to this worker.
+The provider accepts the documented `{ success, data }` response envelope and normalizes its series and source structures.
 
-## Configuration
+## Telegram and database configuration
 
 Required:
-- TELEGRAM_BOT_TOKEN
-- MONGODB_URL
-- TELEGRAM_ADMIN_IDS (or the supported legacy ADMINS / ADMIN_IDS)
-- API_ID or TELEGRAM_USER_API_ID
-- API_HASH or TELEGRAM_USER_API_HASH
+
+- `TELEGRAM_BOT_TOKEN`
+- `MONGODB_URL`
+- `TELEGRAM_ADMIN_IDS` (or supported legacy `ADMINS` / `ADMIN_IDS`)
+- `API_ID` or `TELEGRAM_USER_API_ID`
+- `API_HASH` or `TELEGRAM_USER_API_HASH`
 
 For automatic dedicated-channel creation and larger MTProto uploads:
-- TELEGRAM_USER_SESSION — a valid Pyrogram user session string for an account allowed to create channels.
-- BOT_USERNAME — optional; the worker can resolve the bot username itself.
+
+- `TELEGRAM_USER_SESSION` — a valid Pyrogram user session string for an account allowed to create channels and post to destination channels.
+- `BOT_USERNAME` — optional; the worker can resolve the bot username itself.
 
 Optional:
-- MAIN_CHANNEL — destination for manual uploads without an episode mapping.
-- HentaiHaven source selection is automatic: the worker uses API `sources` followed by `fallbackSources`.\n- VIDEO_QUALITY — preferred source/output height; defaults to 720.
-- FFMPEG_THREADS — encoding threads; defaults to 2.
-- PRIORITY_STICKER_ID / STICKER_ID — sticker configuration.
-- TELEGRAM_CLOUD_UPLOAD_LIMIT_BYTES — threshold for using the user session; defaults to about 48 MiB.
 
-Python 3.11 or newer and FFmpeg are required for media processing. HentaiHaven title pages and at least one listed stream hoster must be reachable from the worker dyno. A DNS failure or upstream 523 on every offered hoster cannot be repaired by Telegram or FFmpeg.
+- `MAIN_CHANNEL` — destination for manual uploads without a saved episode mapping.
+- `VIDEO_QUALITY` — preferred source/output height; defaults to 720.
+- `FFMPEG_THREADS` — encoding threads; defaults to 2.
+- `PRIORITY_STICKER_ID` / `STICKER_ID` — sticker configuration.
+- `TELEGRAM_CLOUD_UPLOAD_LIMIT_BYTES` — threshold for switching to the user session; defaults to about 48 MiB.
 
-## Verification limits
+A series upload creates or reuses a dedicated Telegram channel, saves its episode mappings, and processes the selected episodes in order. Normal uploads skip completed episode jobs; use `/resend watchhentai:<episode-slug>` for an intentional repost.
 
-The GitHub Actions workflow checks Python compilation, imports, and offline unit tests. Those checks do not prove that WatchHentai API or a particular MP4 CDN is reachable from the hosting provider, or that Telegram credentials and channel permissions are valid. A real test episode and private Telegram test channel are still required before claiming live upload success.
+## Media and Telegram safeguards
 
-## Run in an isolated environment
+- Python 3.11 or newer and FFmpeg/FFprobe are required.
+- The worker verifies that a non-empty local video exists before FFmpeg processing and Telegram upload.
+- Telegram peer resolution is checked with the same account that posts the card and file. It does not silently switch to another channel or sender after a peer failure.
+- Files above the configured Bot API limit use the separately authorized Pyrogram user session. Store that session only in hosting secrets/config vars, never in source control or chat.
 
-    python -m venv .venv
-    . .venv/bin/activate
-    pip install -r requirements-pyrogram.txt
-    python -m python_app
+## Run the worker
 
-Keep the live TypeScript worker deployed until all integration tests pass.
+```bash
+python -m venv .venv
+. .venv/bin/activate
+pip install -r requirements-pyrogram.txt
+python -m python_app
+```
 
-
-### FFmpeg on Heroku
-
-The Python worker installs a platform-matched FFmpeg and FFprobe runtime through `static-ffmpeg` on first use. No Heroku apt buildpack or manually installed system FFmpeg is required. The dyno needs outbound HTTPS access on first startup so the package can fetch its executable bundle.
-
-
-### Private-channel peer recovery
-
-Pyrogram session strings use in-memory peer storage, which is empty when a Heroku worker process starts. The uploader therefore persists each dedicated channel's Telegram access hash in the MongoDB channel mapping (`accessHash`) when the channel is created. Before posting, it restores that peer record into the active Pyrogram session's storage. Older mappings without an access hash attempt recovery from the user's dialogs; if the creating account cannot see the channel, the worker stops with an actionable error rather than calling `send_photo` with an unknown peer.
+The GitHub Actions workflow checks Python compilation, imports, FFmpeg runtime setup, and offline unit tests. Passing those checks does not prove the deployed WatchHentai API/CDN or Telegram credentials are reachable/authorized from the hosting provider. A real test episode and test channel are still required before claiming a live upload succeeded.

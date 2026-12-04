@@ -1,4 +1,4 @@
-# Python migration runtime. HentaiHaven downloader with hoster fallback.
+# Python migration runtime. WatchHentai API + Pyrogram uploader.
 pyrofork>=2.2.0
 tgcrypto>=1.2.5
 motor>=3.6.0
@@ -10,5 +10,3 @@ APScheduler>=3.10.4,<4
 python-dotenv>=1.0.1
 static-ffmpeg>=3.0,<4
 
-# HentaiHaven catalogue + episode downloader (same dependency as the main runtime)
-aniworld==5.8.0

@@ -1,4 +1,4 @@
-# Python migration runtime. HentaiHaven is the sole media source.
+# Python migration runtime. WatchHentai is the sole media source.
 pyrofork>=2.2.0
 tgcrypto>=1.2.5
 motor>=3.6.0
@@ -10,5 +10,3 @@ APScheduler>=3.10.4,<4
 python-dotenv>=1.0.1
 static-ffmpeg>=3.0,<4
 
-# HentaiHaven search, hoster resolution and episode downloader
-aniworld>=5.7.0,<6
