@@ -16,13 +16,14 @@ from pyrogram.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 from .hentaihaven_provider import HentaiHavenProvider
 from .cards import make_episode_card, make_video_thumb
+from .metadata import enrich_metadata
 from .config import Settings
 from .database import Database
 from .media import FFmpeg
 from .uploader import TelegramPublisher
 
 LOG = logging.getLogger("hanimenew")
-WORKER_BUILD = "hentaihaven-hls-doh-pyrogram-20261204-v6"
+WORKER_BUILD = "hentaihaven-hls-doh-pyrogram-20261204-v7-card-brand"
 KEY_RE = re.compile(r"^watchhentai:([A-Za-z0-9-]{1,180})$")
 
 
@@ -282,7 +283,7 @@ class HanimeNewWorker:
                     ),
                     timeout=180,
                 )
-                meta = self._metadata(resolved["title"], resolved["fallback"])
+                meta = await enrich_metadata(self._metadata(resolved["title"], resolved["fallback"]), self.settings.mal_client_id)
 
                 # Create and map the destination immediately after metadata/source
                 # resolution, not after a potentially long video download/encode.
@@ -361,6 +362,10 @@ class HanimeNewWorker:
                     synopsis=str(meta.get("synopsis") or ""),
                     genres=meta.get("genres") if isinstance(meta.get("genres"), list) else [],
                     rating=str(meta.get("rating")) if meta.get("rating") else None,
+                    season=str(meta.get("season") or "Season 1"),
+                    year=meta.get("year"), studio=meta.get("studio"),
+                    total_episodes=meta.get("total_episodes") or meta.get("episodes"),
+                    status=meta.get("status"),
                 )
                 thumb = await make_video_thumb(
                     final_video,
@@ -368,11 +373,12 @@ class HanimeNewWorker:
                     self.ffmpeg.binary or "ffmpeg",
                 )
                 quality = os.getenv("VIDEO_QUALITY", "720")
+                genre_text = html.escape(", ".join(meta.get("genres") or [])[:300]) or "Not available"
                 caption = (
-                    f"<b>{html.escape(str(meta.get('title') or resolved['title']))}</b>\n"
-                    f"<blockquote><b>Episode:</b> {html.escape(episode_label)}\n"
-                    f"<b>Quality:</b> {html.escape(quality)}p</blockquote>"
-                    f"\n<b>Genres:</b> {html.escape(', '.join(meta.get('genres') or [])[:300])}"
+                    f"<b>{html.escape(str(meta.get('title') or resolved['title']))}</b>\\n"
+                    f"<blockquote>❝ <b>Episode:</b> {html.escape(episode_label)}\\n"
+                    f"<b>Quality:</b> {html.escape(quality)}p\\n"
+                    f"<b>Genres:</b> {genre_text} ❞</blockquote>"
                 )
                 sticker = (
                     os.getenv("PRIORITY_STICKER_ID")
@@ -428,16 +434,6 @@ class HanimeNewWorker:
                             f"{type(exc).__name__}: {str(exc)[:260]}"
                         ) from exc
                     await post_priority_sticker(target, sender)
-                    if invite_link:
-                        await sender.send_message(
-                            target,
-                            f"<b>Join {html.escape(str(meta.get('title') or resolved['title']))} channel</b>",
-                            parse_mode=ParseMode.HTML,
-                            reply_markup=InlineKeyboardMarkup(
-                                [[InlineKeyboardButton("Join Channel", url=invite_link)]]
-                            ),
-                            disable_web_page_preview=True,
-                        )
                     try:
                         await self.publisher.send_video(
                             target, final_video, caption, thumb=thumb, as_document=True,
@@ -452,6 +448,17 @@ class HanimeNewWorker:
                             f"{type(exc).__name__}: {str(exc)[:260]}"
                         ) from exc
                     await post_priority_sticker(target, sender)
+                    if invite_link:
+                        await sender.send_message(
+                            target,
+                            f"<b>Join {html.escape(str(meta.get('title') or resolved['title']))} channel</b>",
+                            parse_mode=ParseMode.HTML,
+                            reply_markup=InlineKeyboardMarkup(
+                                [[InlineKeyboardButton("Join Channel", url=invite_link)]]
+                            ),
+                            disable_web_page_preview=True,
+                        )
+
 
                 await report("🚀 Uploading episode card and video to the new Telegram channel…")
                 # Never silently switch a mapped upload to MAIN_CHANNEL or to a
