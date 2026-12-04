@@ -129,27 +129,48 @@ class AniWorldHentaiHavenProvider:
         except Exception as exc:
             raise ProviderError(f"AniWorld HentaiHaven series lookup failed: {exc}") from exc
 
-    async def resolve(self, key: str, selected_path: Path) -> dict:
-        return await asyncio.to_thread(self._resolve_sync, key, selected_path)
+    async def resolve(
+        self, key: str, selected_path: Path, episode_url: str | None = None
+    ) -> dict:
+        return await asyncio.to_thread(
+            self._resolve_sync, key, selected_path, episode_url
+        )
 
     @classmethod
-    def _resolve_sync(cls, key: str, selected_path: Path) -> dict:
+    def _resolve_sync(
+        cls, key: str, selected_path: Path, episode_url: str | None = None
+    ) -> dict:
         try:
-            from aniworld.models import HentaiHavenSeries
+            from aniworld.models import HentaiHavenEpisode, HentaiHavenSeries
 
             series_slug, episode_number = cls.parse_key(key)
-            series = HentaiHavenSeries(
-                cls._series_url(series_slug),
-                selected_path=str(selected_path),
-                selected_language="English Sub",
-                selected_provider="HentaiHaven",
-            )
-            episode = next(
-                (item for item in series.episodes if int(item.episode_number) == episode_number),
-                None,
-            )
-            if episode is None:
-                raise ProviderError(f"HentaiHaven episode {episode_number} was not found.")
+            if episode_url:
+                # Bulk search already returned the canonical episode URL. Build the
+                # standalone episode model directly instead of scraping the whole
+                # series page again for every episode (and again on every retry).
+                episode = HentaiHavenEpisode(
+                    str(episode_url),
+                    selected_path=str(selected_path),
+                    selected_language="English Sub",
+                    selected_provider="HentaiHaven",
+                )
+                if int(episode.episode_number) != episode_number:
+                    raise ProviderError(
+                        f"Episode URL number {episode.episode_number} does not match requested episode {episode_number}."
+                    )
+            else:
+                series = HentaiHavenSeries(
+                    cls._series_url(series_slug),
+                    selected_path=str(selected_path),
+                    selected_language="English Sub",
+                    selected_provider="HentaiHaven",
+                )
+                episode = next(
+                    (item for item in series.episodes if int(item.episode_number) == episode_number),
+                    None,
+                )
+                if episode is None:
+                    raise ProviderError(f"HentaiHaven episode {episode_number} was not found.")
 
             # Resolve the source before starting a download so unavailable player
             # pages fail clearly. The upstream model refreshes expired URLs itself.
