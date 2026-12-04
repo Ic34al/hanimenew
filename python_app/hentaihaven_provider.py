@@ -219,35 +219,104 @@ class HentaiHavenProvider:
             raise HentaiHavenError(f"HentaiHaven stream resolution failed: {type(exc).__name__}: {exc}") from exc
 
     async def download_resolved(self, resolved: dict) -> Path:
+        """Assemble the actual HentaiHaven HLS video/audio segments.
+
+        HentaiHaven's stream_url is an HLS playlist, not an MP4 file. Never
+        pass that playlist to the direct-file downloader: doing so can save a
+        tiny .m3u8 response and mistakenly treat it as an episode.
+        """
         episode = resolved.get("episode")
-        if episode is None or not callable(getattr(episode, "download", None)):
-            raise HentaiHavenError("Resolved HentaiHaven episode has no native downloader.")
+        if episode is None:
+            raise HentaiHavenError("Resolved HentaiHaven episode is missing.")
+
         def run():
+            import ffmpeg
+            from aniworld.config import new_http_session
+            from aniworld.models.common import hls
+
+            stream_url = str(episode.stream_url)
+            headers = {
+                "User-Agent": "Mozilla/5.0",
+                "Referer": "https://hentaihaven.xxx/",
+                "Origin": "https://hentaihaven.xxx",
+            }
+            # The library's default HLS worker sessions use the platform DNS
+            # resolver. Use its existing Cloudflare DoH session factory for
+            # every HLS worker thread, including segment requests.
+            original_session_factory = hls._session
+
+            def doh_session():
+                session = getattr(hls._thread_local, "session", None)
+                if session is None:
+                    session = new_http_session(hls._default_headers(headers))
+                    hls._thread_local.session = session
+                return session
+
+            hls._session = doh_session
+            temp_prefix = Path(episode.selected_path) / "hentaihaven-hls"
+            temp_prefix.parent.mkdir(parents=True, exist_ok=True)
+            output = temp_prefix.parent / f"episode-{resolved['episode_number']}.mkv"
             try:
-                episode.download()
-                raw_path = getattr(episode, "_episode_path", None)
-                if not raw_path:
-                    raise HentaiHavenError("HentaiHaven downloader returned no episode file path.")
-                path = Path(raw_path)
-                if not path.is_file() or path.stat().st_size < 256 * 1024:
-                    size = path.stat().st_size if path.is_file() else 0
-                    raise HentaiHavenError(
-                        f"HentaiHaven assembled file is invalid ({size} bytes); expected a real episode."
+                parts = hls.download_hls_parallel(
+                    stream_url,
+                    temp_prefix,
+                    headers=headers,
+                    preferred_audio_lang="eng",
+                    label=f"HentaiHaven Episode {resolved['episode_number']}",
+                )
+                if not parts:
+                    raise HentaiHavenError("HentaiHaven HLS downloader returned no media segments.")
+                if len(parts) >= 2:
+                    node = ffmpeg.output(
+                        ffmpeg.input(str(parts[0])).video,
+                        ffmpeg.input(str(parts[1])).audio,
+                        str(output),
+                        vcodec="copy",
+                        acodec="copy",
+                        **{"metadata:s:a:0": "language=eng"},
                     )
-                return path
+                else:
+                    node = ffmpeg.input(str(parts[0])).output(
+                        str(output), map="0", c="copy"
+                    )
+                node.overwrite_output().run(
+                    cmd=self.ffmpeg.binary or "ffmpeg",
+                    capture_stdout=True,
+                    capture_stderr=True,
+                )
+                if not output.is_file() or output.stat().st_size < 256 * 1024:
+                    size = output.stat().st_size if output.is_file() else 0
+                    raise HentaiHavenError(
+                        f"HentaiHaven HLS assembly produced only {size} bytes; refusing to upload."
+                    )
+                return output
             except HentaiHavenError:
                 raise
             except Exception as exc:
+                detail = str(exc)
+                if "NameResolutionError" in detail or "Failed to resolve" in detail:
+                    raise HentaiHavenError(
+                        "HentaiHaven media CDN DNS lookup failed even with DNS-over-HTTPS. "
+                        "The selected CDN hostname is currently unresolvable; no valid video "
+                        "was assembled, so the bot correctly stopped instead of uploading a playlist."
+                    ) from exc
                 raise HentaiHavenError(
-                    f"HentaiHaven episode download failed: {type(exc).__name__}: {exc}"
+                    f"HentaiHaven HLS download/assembly failed: {type(exc).__name__}: {detail[:500]}"
                 ) from exc
+            finally:
+                hls._session = original_session_factory
+                try:
+                    hls.cleanup_temp_files(temp_prefix)
+                except Exception:
+                    LOG.warning("Could not clean HentaiHaven HLS temporary segments")
+
         try:
             path = await asyncio.wait_for(asyncio.to_thread(run), timeout=5400)
             await self.ffmpeg.validate_episode_file(path)
             LOG.info(
-                "HentaiHaven native downloader assembled episode %s (%s bytes)",
+                "HentaiHaven HLS assembled episode %s (%s bytes)",
                 resolved.get("episode_number"), path.stat().st_size,
             )
             return path
         except asyncio.TimeoutError as exc:
-            raise HentaiHavenError("HentaiHaven episode download timed out after 90 minutes.") from exc
+            raise HentaiHavenError("HentaiHaven HLS download timed out after 90 minutes.") from exc
