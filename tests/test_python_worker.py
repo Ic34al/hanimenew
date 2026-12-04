@@ -354,6 +354,52 @@ class HentaiHavenStreamSourceTests(unittest.TestCase):
         self.assertEqual(calls[0][0], episode_module.STREAM_API)
         self.assertEqual(calls[0][1]["slug"], "taboo-charming-mother4")
 
+
+
+    def test_probe_rejects_redirected_html_mirror_page(self):
+        import sys
+        import types
+        from unittest.mock import patch
+
+        class FakeResponse:
+            url = "https://eng-terragona.top/theme/hnt/show/rcu/f_000.html"
+            headers = {"Content-Type": "text/html; charset=utf-8"}
+            def iter_content(self, chunk_size):
+                yield b"<!doctype html><html><body>mirror error</body></html>"
+            def close(self):
+                pass
+
+        http_module = types.ModuleType("aniworld.models.hentai_tv.http")
+        http_module.get_response = lambda *args, **kwargs: FakeResponse()
+        with patch.dict(sys.modules, {"aniworld.models.hentai_tv.http": http_module}):
+            with self.assertRaisesRegex(ProviderError, "redirected to an HTML page"):
+                AniWorldHentaiHavenProvider._probe_media_url(
+                    "https://master-lengs.org/redirect?id=episode"
+                )
+
+    def test_probe_accepts_redirected_hls_media_url(self):
+        import sys
+        import types
+        from unittest.mock import patch
+
+        class FakeResponse:
+            url = "https://cdn.example/media/master.m3u8?token=ok"
+            headers = {"Content-Type": "application/vnd.apple.mpegurl"}
+            def iter_content(self, chunk_size):
+                yield b"#EXTM3U\\n#EXT-X-VERSION:3\\n"
+            def close(self):
+                pass
+
+        http_module = types.ModuleType("aniworld.models.hentai_tv.http")
+        http_module.get_response = lambda *args, **kwargs: FakeResponse()
+        with patch.dict(sys.modules, {"aniworld.models.hentai_tv.http": http_module}):
+            self.assertEqual(
+                AniWorldHentaiHavenProvider._probe_media_url(
+                    "https://redirect.example/start"
+                ),
+                "https://cdn.example/media/master.m3u8?token=ok",
+            )
+
     def test_stream_api_failure_is_clear_when_only_indexable_url_is_html(self):
         import sys
         import types
@@ -416,13 +462,20 @@ class HentaiHavenStreamSourceTests(unittest.TestCase):
                         "https://dead.example/video/master.m3u8",
                         "https://working.example/video/master.m3u8",
                     ],
+                ), patch.object(
+                    AniWorldHentaiHavenProvider,
+                    "_probe_media_url",
+                    side_effect=[
+                        OSError("DNS lookup failed"),
+                        "https://working.example/video/master.m3u8",
+                    ],
                 ):
                     result = AniWorldHentaiHavenProvider._download_sync({
                         "episode": model, "output_dir": folder,
                     })
 
                 self.assertEqual(result, target)
-                self.assertEqual(len(model.calls), 2)
+                self.assertEqual(len(model.calls), 1)
                 self.assertIn("HentaiHaven", common_module.SINGLE_ATTEMPT_PROVIDERS)
             finally:
                 common_module.SINGLE_ATTEMPT_PROVIDERS = original_single_attempt
