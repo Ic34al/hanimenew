@@ -208,6 +208,7 @@ class BulkDownloadRetryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_download_reports_final_error_after_all_attempts(self):
         import tempfile
+        from pathlib import Path
 
         class FakeProvider:
             def __init__(self):
