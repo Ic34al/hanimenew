@@ -8,6 +8,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 import aiohttp
 
+from .ffmpeg_runtime import ensure_ffmpeg
+
 VIDEO_EXTS = {".mp4", ".mkv", ".avi", ".webm", ".mov", ".ts"}
 
 
@@ -95,7 +97,7 @@ async def download_video(url: str, folder: str, headers: dict | None = None,
 
 class FFmpeg:
     def __init__(self, binary: str | None = None, threads: int = 2):
-        self.binary = binary or shutil.which("ffmpeg") or ""
+        self.binary = binary or ensure_ffmpeg()[0]
         self.threads = max(1, min(4, int(threads)))
 
     async def run(self, args: list[str], timeout: int = 7200):
@@ -115,7 +117,7 @@ class FFmpeg:
             raise MediaError("FFmpeg failed: " + stderr.decode("utf-8", "replace")[-1600:])
 
     async def probe(self, path: Path) -> dict:
-        binary = shutil.which("ffprobe")
+        binary = ensure_ffmpeg()[1]
         if not binary:
             raise MediaError("ffprobe is required to verify the downloaded video.")
         proc = await asyncio.create_subprocess_exec(
