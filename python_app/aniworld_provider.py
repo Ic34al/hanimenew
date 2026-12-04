@@ -141,6 +141,68 @@ class AniWorldHentaiHavenProvider:
             )
         return candidates
 
+    @classmethod
+    def _probe_media_url(cls, url: str) -> str:
+        """Follow redirects and reject HTML mirrors before handing a URL to FFmpeg."""
+        from aniworld.models.hentai_tv.http import get_response
+
+        response = None
+        try:
+            response = get_response(
+                url,
+                stream=True,
+                allow_redirects=True,
+                headers={"Range": "bytes=0-4095"},
+            )
+            final_url = str(getattr(response, "url", "") or url)
+            headers = getattr(response, "headers", {}) or {}
+            content_type = str(headers.get("Content-Type", "")).split(";", 1)[0].strip().lower()
+            final_path = urlparse(final_url).path.lower()
+
+            iterator = getattr(response, "iter_content", None)
+            if callable(iterator):
+                sample = next((chunk for chunk in iterator(chunk_size=4096) if chunk), b"")
+            else:
+                sample = bytes(getattr(response, "content", b"") or b"")[:4096]
+
+            sniff = sample.lstrip().lower()
+            is_html = (
+                final_path.endswith((".html", ".htm"))
+                or content_type in {"text/html", "application/xhtml+xml"}
+                or sniff.startswith((b"<!doctype html", b"<html", b"<head", b"<body"))
+            )
+            if is_html:
+                raise ProviderError(
+                    f"source redirected to an HTML page ({urlparse(final_url).hostname or final_url})"
+                )
+
+            is_hls = (
+                content_type in {
+                    "application/vnd.apple.mpegurl",
+                    "application/x-mpegurl",
+                    "audio/mpegurl",
+                    "audio/x-mpegurl",
+                }
+                or sniff.startswith(b"#extm3u")
+            )
+            is_video = (
+                content_type.startswith("video/")
+                or sample[4:8] == b"ftyp"
+                or sample.startswith(b"\x1a\x45\xdf\xa3")
+                or final_path.endswith((".mp4", ".mkv", ".webm", ".ts", ".mov"))
+            )
+            if not (is_hls or is_video):
+                raise ProviderError(
+                    f"source did not identify itself as HLS or video "
+                    f"(Content-Type={content_type or 'missing'}, final_host={urlparse(final_url).hostname or 'unknown'})"
+                )
+            return final_url
+        finally:
+            if response is not None:
+                close = getattr(response, "close", None)
+                if callable(close):
+                    close()
+
     @staticmethod
     def _enable_single_attempt_download():
         """Let our source-list fallback try each HentaiHaven URL once."""
@@ -285,8 +347,25 @@ class AniWorldHentaiHavenProvider:
         stream_candidates = cls._stream_candidates(model)
         common_download = cls._enable_single_attempt_download()
         failures = []
+        validated_candidates = []
 
-        for stream_url in stream_candidates:
+        for candidate_url in stream_candidates:
+            try:
+                validated_url = cls._probe_media_url(candidate_url)
+                if validated_url not in validated_candidates:
+                    validated_candidates.append(validated_url)
+            except Exception as exc:
+                host = urlparse(candidate_url).hostname or "unknown host"
+                failures.append(f"{host} preflight: {type(exc).__name__}: {exc}")
+
+        if not validated_candidates:
+            detail = "; ".join(failures[-4:])
+            raise ProviderError(
+                f"HentaiHaven returned {len(stream_candidates)} source URL(s), but none "
+                f"resolved to playable HLS/video media. HTML mirror pages are rejected. {detail}"
+            )
+
+        for stream_url in validated_candidates:
             try:
                 # HentaiHavenEpisode.stream_url is a cached_property. Keep the
                 # selected API URL when AniWorld resets provider-resolution
@@ -324,8 +403,8 @@ class AniWorldHentaiHavenProvider:
 
         detail = "; ".join(failures[-4:])
         raise ProviderError(
-            f"All {len(stream_candidates)} direct HentaiHaven source URL(s) failed. "
-            f"Tried API sources in order without repeating the same URL. {detail}"
+            f"All {len(validated_candidates)} validated HentaiHaven media URL(s) failed "
+            f"after preflight. No URL was repeated. {detail}"
         )
 
     async def download(self, episode: dict) -> Path:
