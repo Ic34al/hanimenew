@@ -42,10 +42,34 @@ class HentaiHavenProvider:
         return HentaiHavenSeries, query_hentaihaven
 
     @classmethod
+    def normalize_series_slug(cls, value: str) -> str:
+        """Accept a raw HentaiHaven slug or its canonical /watch/<slug>/ URL."""
+        raw = str(value or "").strip()
+        if not raw:
+            raise HentaiHavenError("HentaiHaven series slug is empty.")
+        if "://" in raw:
+            parsed = urlparse(raw)
+            if parsed.scheme not in {"http", "https"} or parsed.hostname not in {
+                "hentaihaven.xxx", "www.hentaihaven.xxx"
+            }:
+                raise HentaiHavenError("Series URL is not hosted by HentaiHaven.")
+            match = re.fullmatch(r"/(?:[a-z]{2}/)?watch/([A-Za-z0-9-]+)/?", parsed.path, re.I)
+            if not match:
+                raise HentaiHavenError(f"Unsupported HentaiHaven series URL path: {parsed.path!r}")
+            raw = match.group(1)
+        else:
+            raw = raw.strip("/")
+            if raw.startswith("watch/"):
+                raw = raw[6:].strip("/")
+            if "/" in raw:
+                raise HentaiHavenError(f"Invalid HentaiHaven series slug: {raw!r}")
+        if not cls.SLUG_RE.fullmatch(raw):
+            raise HentaiHavenError(f"Invalid HentaiHaven series slug: {raw!r}")
+        return raw
+
+    @classmethod
     def _series_url(cls, slug: str) -> str:
-        slug = str(slug or "").strip().strip("/")
-        if not cls.SLUG_RE.fullmatch(slug):
-            raise HentaiHavenError("Invalid HentaiHaven series slug.")
+        slug = cls.normalize_series_slug(slug)
         return f"{cls.BASE_URL}/watch/{slug}/"
 
     @classmethod
@@ -139,8 +163,13 @@ class HentaiHavenProvider:
             raise HentaiHavenError("Invalid HentaiHaven episode slug.")
         return "watchhentai:" + slug
 
-    async def resolve_episode(self, episode_slug: str, output_dir: Path) -> dict:
-        series_slug, episode_number = self.parse_episode_slug(episode_slug)
+    async def resolve_episode(
+        self, episode_slug: str, output_dir: Path, series_slug_hint: str | None = None
+    ) -> dict:
+        parsed_series_slug, episode_number = self.parse_episode_slug(episode_slug)
+        # Search/callback selection already carries the canonical series slug.
+        # Prefer it over re-deriving a title from a generated episode key.
+        series_slug = self.normalize_series_slug(series_slug_hint or parsed_series_slug)
         HentaiHavenSeries, _ = self._models()
         def run():
             episode_dir = output_dir / "aniworld-download"
