@@ -203,7 +203,7 @@ class HanimeNewWorker:
         """
         try:
             raw_video = await asyncio.wait_for(
-                self.provider.download(initial_resolved["episode"]), timeout=5400
+                self.provider.download(initial_resolved), timeout=5400
             )
         except Exception as exc:
             raise RuntimeError(
