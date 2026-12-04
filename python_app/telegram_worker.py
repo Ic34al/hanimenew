@@ -336,8 +336,7 @@ class HanimeNewWorker:
                 await report("📥 HentaiHaven episode found. Downloading the video and audio…")
                 raw_video, resolved = await self._download_episode_once(key, resolved)
                 # A refreshed episode object may carry fresher metadata too.
-                meta = await enrich_metadata(self._metadata(resolved["title"], resolved["fallback"]), self.settings.mal_client_id)
-                await report("🎞 Download finished. Preparing the Telegram video with FFmpeg…")
+                # Metadata was enriched before channel creation; the HentaiHaven downloader\n                # returns the same catalogue metadata, so retain it without a second MAL request.\n                await report("🎞 Download finished. Preparing the Telegram video with FFmpeg…")
                 final_video = await asyncio.wait_for(
                     self.ffmpeg.remux_or_encode(
                         raw_video,
