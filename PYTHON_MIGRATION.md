@@ -59,3 +59,8 @@ The GitHub Actions workflow checks Python compilation, imports, and offline unit
     python -m python_app
 
 Keep the live TypeScript worker deployed until all integration tests pass.
+
+
+### FFmpeg on Heroku
+
+The Python worker installs a platform-matched FFmpeg and FFprobe runtime through `static-ffmpeg` on first use. No Heroku apt buildpack or manually installed system FFmpeg is required. The dyno needs outbound HTTPS access on first startup so the package can fetch its executable bundle.
