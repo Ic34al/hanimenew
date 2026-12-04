@@ -22,6 +22,7 @@ from .media import FFmpeg
 from .uploader import TelegramPublisher
 
 LOG = logging.getLogger("hanimenew")
+WORKER_BUILD = "peer-diagnostic-20261204-v1"
 KEY_RE = re.compile(r"^hh:([A-Za-z0-9-]{1,80}):([1-9][0-9]{0,2})$")
 
 
@@ -390,7 +391,8 @@ class HanimeNewWorker:
                 "/upload hh:<series-slug>:<episode-number> — upload one episode\n"
                 "/resend hh:<series-slug>:<episode-number> — intentionally repost\n"
                 "/map hh:<series-slug>:<episode-number> <channel-id> — map destination\n"
-                "/status — worker status"
+                "/status — worker status\n"
+                "/peercheck hh:<series-slug>:<episode-number> — diagnose Telegram channel access"
             )
 
         @self.bot.on_message(filters.command("status"))
@@ -409,11 +411,80 @@ class HanimeNewWorker:
                     "User session: not configured; dedicated channel creation and "
                     "large MTProto uploads are unavailable."
                 )
+            account_state = "User account: unavailable."
+            if self.user and self.user.is_connected:
+                try:
+                    me = await self.user.get_me()
+                    account_state = (
+                        f"User account: id={me.id}, username=@{me.username or 'none'}."
+                    )
+                except Exception as account_error:
+                    account_state = f"User account lookup failed: {type(account_error).__name__}."
             await message.reply_text(
-                "Hanime Soul worker is running.\n"
+                f"Worker build: {WORKER_BUILD}\n"
                 "Default provider: AniWorld Downloader → HentaiHaven only.\n"
-                "Upload queue: ready.\n" + user_state
+                "Upload queue: ready.\n" + user_state + "\n" + account_state
             )
+
+        @self.bot.on_message(filters.command("peercheck"))
+        async def peercheck(_, message):
+            if not self._admin(message):
+                return await message.reply_text("Not authorized.")
+            if not self.user or not self.user.is_connected:
+                return await message.reply_text(
+                    f"Worker build: {WORKER_BUILD}\n"
+                    "PEER CHECK FAILED: TELEGRAM_USER_SESSION is not connected."
+                )
+            args = message.command[1:]
+            if len(args) != 1:
+                return await message.reply_text(
+                    "Usage: /peercheck hh:<series-slug>:<episode-number>"
+                )
+            key = args[0].strip()
+            if not KEY_RE.fullmatch(key):
+                return await message.reply_text("Invalid episode key. Example: /peercheck hh:overflow:1")
+            try:
+                mapping = await self.db.get_mapping(key)
+                if not mapping or not mapping.get("channelId"):
+                    return await message.reply_text(
+                        f"Worker build: {WORKER_BUILD}\nNo saved channel mapping for {key}."
+                    )
+                raw_chat_id = str(mapping["channelId"])
+                chat_id = int(raw_chat_id)
+                me = await self.user.get_me()
+                found = False
+                resolved_peer = None
+                async for dialog in self.user.get_dialogs():
+                    chat = dialog.chat
+                    if chat and int(chat.id) == chat_id:
+                        found = True
+                        break
+                try:
+                    resolved_peer = await self.user.resolve_peer(chat_id)
+                    resolve_state = f"SUCCESS ({type(resolved_peer).__name__})"
+                except Exception as peer_error:
+                    resolve_state = f"FAILED ({type(peer_error).__name__}: {str(peer_error)[:220]})"
+                try:
+                    stored_peer = await self.user.storage.get_peer_by_id(chat_id)
+                    stored_state = f"present ({type(stored_peer).__name__})"
+                except Exception as storage_error:
+                    stored_state = f"missing ({type(storage_error).__name__})"
+                text_report = (
+                    f"Worker build: {WORKER_BUILD}\n"
+                    f"Active user account: {me.id} (@{me.username or 'none'})\n"
+                    f"Mapped channel ID: {chat_id}\n"
+                    f"Visible in this account's dialogs: {'YES' if found else 'NO'}\n"
+                    f"Pyrogram peer storage: {stored_state}\n"
+                    f"resolve_peer(): {resolve_state}\n"
+                    "Access hash value is deliberately not displayed."
+                )
+                await message.reply_text(text_report)
+            except Exception as exc:
+                LOG.exception("Peer diagnostic failed for %s", key)
+                await message.reply_text(
+                    f"Worker build: {WORKER_BUILD}\n"
+                    f"PEER CHECK ERROR: {type(exc).__name__}: {str(exc)[:350]}"
+                )
 
         @self.bot.on_message(filters.command("search"))
         async def search(_, message):
