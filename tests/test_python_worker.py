@@ -167,7 +167,7 @@ class BulkDownloadRetryTests(unittest.IsolatedAsyncioTestCase):
                 self.resolve_calls = 0
                 self.download_calls = 0
 
-            async def resolve(self, key, workdir):
+            async def resolve(self, key, workdir, episode_url=None):
                 self.resolve_calls += 1
                 return {
                     "episode": object(),
@@ -214,7 +214,7 @@ class BulkDownloadRetryTests(unittest.IsolatedAsyncioTestCase):
             def __init__(self):
                 self.resolve_calls = 0
 
-            async def resolve(self, key, workdir):
+            async def resolve(self, key, workdir, episode_url=None):
                 self.resolve_calls += 1
                 return {"episode": object(), "title": "Test", "fallback": {}}
 
