@@ -214,6 +214,15 @@ class HanimeNewWorker:
             raise RuntimeError("HentaiHaven returned an empty or missing MP4 file.")
         return raw_video, initial_resolved
 
+    async def _job_heartbeat(self, key: str) -> None:
+        """Keep long downloads/encodes/uploads from looking like abandoned jobs."""
+        while True:
+            await asyncio.sleep(60)
+            try:
+                await self.db.touch_job(key)
+            except Exception:
+                LOG.exception("Could not refresh processing lease for %s", key)
+
     async def upload_episode(
         self,
         key: str,
@@ -241,6 +250,7 @@ class HanimeNewWorker:
 
         async with self._active:
             await self.db.claim_job(key, requested_by, force=force)
+            heartbeat_task = asyncio.create_task(self._job_heartbeat(key))
             workdir = Path(tempfile.mkdtemp(prefix="hanimenew-"))
             job_finalized = False
             try:
@@ -471,6 +481,8 @@ class HanimeNewWorker:
                     LOG.exception("Could not persist failed upload state for %s", key)
                 raise
             finally:
+                heartbeat_task.cancel()
+                await asyncio.gather(heartbeat_task, return_exceptions=True)
                 # Cancelled tasks (for example a worker restart during a
                 # download) bypass the ordinary Exception handler. Always close
                 # the lease so the next single/bulk attempt is not blocked.
