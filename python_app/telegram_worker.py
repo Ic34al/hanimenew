@@ -196,7 +196,7 @@ class HanimeNewWorker:
     async def _download_episode_once(
         self, key: str, initial_resolved: dict,
     ) -> tuple[Path, dict]:
-        """Download the direct MP4 selected by the HentaiHaven.
+        """Download one HentaiHaven episode using its canonical episode model.
 
         Re-fetching the same mirror URL cannot repair a blocked/dead upstream
         page and only delays the queue. Single and bulk uploads share this path.
@@ -255,7 +255,7 @@ class HanimeNewWorker:
                         except Exception:
                             LOG.warning("Could not update Telegram upload progress message")
 
-                await report("🔎 Resolving the HentaiHaven episode and direct MP4 source…")
+                await report("🔎 Resolving the HentaiHaven episode and available video hoster…")
                 # The upstream scraper performs synchronous network requests in a worker
                 # thread. Bound the wait so a blocked host cannot leave the callback
                 # displaying an endless 'resolving' message.
@@ -507,7 +507,7 @@ class HanimeNewWorker:
                     account_state = f"User account lookup failed: {type(account_error).__name__}."
             await message.reply_text(
                 f"Worker build: {WORKER_BUILD}\n"
-                "Default provider: HentaiHaven only (direct MP4).\n"
+                "Default provider: HentaiHaven only (AniWorld HentaiHaven downloader).\n"
                 "Upload queue: ready.\n" + user_state + "\n" + account_state
             )
 
