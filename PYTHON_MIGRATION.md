@@ -23,7 +23,7 @@ No separate AniWorld HTTP service, API key, or base URL is required. AniWorld Do
 
 The WatchHentai adapter, the separate mdtahseen7/HENTAI_API adapter, the previous standalone HentaiHaven scraper, Hanime-specific extractor, and MyAnimeList enrichment are no longer imported or exposed by the Python worker. The Python migration branch accepts only hh:<series-slug>:<episode-number> episode keys.
 
-The existing TypeScript source tree and production worker were not changed.
+The existing TypeScript source tree and production worker were not changed. This change covers interactive search and upload; the RSS scheduler is retained but RSS auto-upload is not yet connected to this worker.
 
 ## Configuration
 
