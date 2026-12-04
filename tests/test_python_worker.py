@@ -444,9 +444,9 @@ class HentaiHavenStreamSourceTests(unittest.TestCase):
                 self.__dict__.pop("stream_url", None)
 
             def download(self):
+                # The dead first source is rejected by preflight, so FFmpeg's
+                # downloader is only invoked for the already-validated second URL.
                 self.calls.append(self.__dict__["stream_url"])
-                if len(self.calls) == 1:
-                    raise OSError("DNS lookup failed")
                 self._episode_path.parent.mkdir(parents=True, exist_ok=True)
                 self._episode_path.write_bytes(b"x" * 2048)
 
