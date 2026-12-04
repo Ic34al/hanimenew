@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from motor.motor_asyncio import AsyncIOMotorClient
@@ -55,6 +55,9 @@ class Database:
 
     async def claim_job(self, key: str, requested_by: int, force: bool = False) -> dict[str, Any]:
         now = datetime.now(timezone.utc)
+        # A dyno restart/kill can leave a Mongo job marked "processing"
+        # forever. Reclaim only after a long lease; never steal a live job.
+        stale_before = now - timedelta(hours=12)
         prior = await self.jobs.find_one({"slug": key})
         if prior is None:
             try:
@@ -67,17 +70,25 @@ class Database:
                 prior = await self.jobs.find_one({"slug": key})
         if prior is None:
             raise RuntimeError("Could not claim the episode job.")
+
         status = prior.get("status")
-        allowed = (status == "failed") or (force and status == "completed")
+        query = {"_id": prior["_id"], "status": status}
         if status == "processing":
-            raise RuntimeError("This episode is already being processed.")
-        if status == "completed" and not force:
+            last_update = prior.get("updatedAt") or prior.get("createdAt")
+            if not isinstance(last_update, datetime) or last_update > stale_before:
+                raise RuntimeError("This episode is already being processed.")
+            # Atomic stale-lease recovery: another worker may have refreshed
+            # the job after our read, so the timestamp is checked again.
+            query["updatedAt"] = {"$lte": stale_before}
+        elif status == "completed" and not force:
             raise RuntimeError("Already uploaded; duplicate prevented. Use /resend to intentionally post again.")
-        if not allowed:
+        elif status not in {"failed", "completed"}:
             raise RuntimeError("This episode job cannot be claimed from its current state.")
+
         result = await self.jobs.find_one_and_update(
-            {"_id": prior["_id"], "status": status},
-            {"$set": {"status": "processing", "requestedBy": requested_by, "updatedAt": now},
+            query,
+            {"$set": {"status": "processing", "requestedBy": requested_by,
+                      "updatedAt": now, "startedAt": now},
              "$inc": {"attempts": 1}},
             return_document=ReturnDocument.AFTER,
         )
