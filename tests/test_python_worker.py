@@ -404,6 +404,11 @@ class StaleUploadLeaseTests(unittest.IsolatedAsyncioTestCase):
             self.update = update
             return {**self.row, "status": "processing"}
 
+        async def update_one(self, query, update):
+            self.query = query
+            self.update = update
+            return SimpleNamespace(modified_count=1)
+
     async def test_live_processing_job_heartbeat_refreshes_lease(self):
         from datetime import datetime, timezone
         from python_app.database import Database
