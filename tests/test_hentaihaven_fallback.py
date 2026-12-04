@@ -92,3 +92,22 @@ class HentaiHavenPrimaryWorkflowTests(unittest.IsolatedAsyncioTestCase):
                     "episode_number": 4,
                 })
             provider.ffmpeg.validate_episode_file.assert_not_awaited()
+
+
+    def test_normalize_series_slug_accepts_canonical_url_and_raw_slug(self):
+        self.assertEqual(
+            HentaiHavenProvider.normalize_series_slug(
+                "https://hentaihaven.xxx/watch/overflow-hentai/"
+            ),
+            "overflow-hentai",
+        )
+        self.assertEqual(
+            HentaiHavenProvider.normalize_series_slug("overflow-hentai"),
+            "overflow-hentai",
+        )
+
+    def test_normalize_series_slug_rejects_non_hentaihaven_urls(self):
+        with self.assertRaisesRegex(HentaiHavenError, "not hosted by HentaiHaven"):
+            HentaiHavenProvider.normalize_series_slug(
+                "https://example.com/watch/overflow/"
+            )
