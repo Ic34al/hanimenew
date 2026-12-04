@@ -106,34 +106,58 @@ class HanimeNewWorker:
             meta["genres"] = []
         return meta
 
-    async def _prepare_channel_sender(self, destination: str, prefer_user: bool):
-        """Choose a session that knows the channel peer, including after dyno restarts."""
-        sender = self.user if prefer_user and self.user else self.bot
-        # Session strings preserve authorization, not a reliable full peer cache.
-        # Rehydrate private-channel access hashes from the account's dialogs before
-        # attempting send_photo/send_document. This also covers mappings saved by
-        # earlier failed attempts and later retries/bulk episodes.
+    async def _prepare_channel_sender(
+        self, destination: str, prefer_user: bool, access_hash: int | str | None = None
+    ):
+        """Seed Pyrogram's ephemeral peer cache from the durable Mongo mapping."""
+        sender = self.user if prefer_user else self.bot
+        if sender is None:
+            raise RuntimeError(
+                "The Telegram user session is unavailable. Check TELEGRAM_USER_SESSION "
+                "and confirm /status reports User session: connected."
+            )
+
         try:
             wanted = int(destination)
-        except (TypeError, ValueError):
-            wanted = destination
+        except (TypeError, ValueError) as exc:
+            raise RuntimeError(f"Invalid Telegram channel id in mapping: {destination}") from exc
+
+        # Pyrogram session strings use MemoryStorage, which starts with an empty
+        # peers table on every Heroku process restart. Keeping the channel access
+        # hash only in that cache is therefore not sufficient. Seed it from MongoDB.
+        if access_hash is not None:
+            await sender.storage.update_peers(
+                [(wanted, int(access_hash), "channel", None, None)]
+            )
+            peer = await sender.storage.get_peer_by_id(wanted)
+            LOG.info(
+                "Telegram channel peer restored from Mongo: chat_id=%s session=%s",
+                wanted, "user" if sender is self.user else "bot",
+            )
+            return sender, wanted, int(peer.access_hash)
+
+        # Backwards compatibility for channel mappings created before accessHash
+        # was stored. get_dialogs() fetches raw channel objects and Pyrofork caches
+        # their access hashes as part of Client.invoke().
         try:
             async for dialog in sender.get_dialogs():
                 chat = dialog.chat
                 if chat and chat.id == wanted:
-                    return sender, chat.id
+                    peer = await sender.storage.get_peer_by_id(wanted)
+                    LOG.info(
+                        "Telegram channel peer recovered from dialogs: chat_id=%s session=%s",
+                        wanted, "user" if sender is self.user else "bot",
+                    )
+                    return sender, wanted, int(peer.access_hash)
         except Exception:
-            LOG.exception("Could not refresh Telegram dialogs for destination %s", destination)
-        try:
-            chat = await sender.get_chat(destination)
-            return sender, chat.id
-        except Exception as exc:
-            session_name = "user" if sender is self.user else "bot"
-            raise RuntimeError(
-                f"Cannot resolve destination channel {destination} using the {session_name} "
-                f"Telegram session. Make sure that account is still a member/admin of the "
-                f"channel and that the channel appears in its Telegram dialogs. Original error: {exc}"
-            ) from exc
+            LOG.exception("Could not refresh Telegram dialogs for destination %s", wanted)
+
+        raise RuntimeError(
+            f"Telegram channel {wanted} is saved in MongoDB but this account cannot resolve "
+            "its peer/access hash. The user session must be the same Telegram account that "
+            "created or joined this channel. Run the channel repair command after updating "
+            "the session, or create a fresh dedicated channel."
+        )
 
     async def upload_episode(
         self,
@@ -187,6 +211,7 @@ class HanimeNewWorker:
                 # Create and map the destination immediately after metadata/source
                 # resolution, not after a potentially long video download/encode.
                 invite_link = (mapping or {}).get("inviteLink") or ""
+                access_hash = (mapping or {}).get("accessHash")
                 created_by_user = False
                 if not destination:
                     await report("🛠 Creating your dedicated Telegram channel and adding the bot…")
@@ -200,8 +225,11 @@ class HanimeNewWorker:
                     )
                     destination = created["channel_id"]
                     invite_link = created["invite_link"]
+                    access_hash = created["access_hash"]
                     created_by_user = True
-                    await self.db.save_mapping(key, destination, invite_link=invite_link)
+                    await self.db.save_mapping(
+                        key, destination, invite_link=invite_link, access_hash=access_hash
+                    )
                     await self.db.log(
                         key, "dedicated_channel_created", {"channelId": destination}
                     )
@@ -215,13 +243,16 @@ class HanimeNewWorker:
                                     self.provider.episode_key(series_hint, item["number"]),
                                     destination,
                                     invite_link=invite_link,
+                                    access_hash=access_hash,
                                 )
                         except Exception:
                             LOG.exception("Could not pre-map every episode to the new channel")
                 elif not invite_link and self.user:
                     try:
                         invite_link = await self.user.export_chat_invite_link(destination)
-                        await self.db.save_mapping(key, destination, invite_link=invite_link)
+                        await self.db.save_mapping(
+                            key, destination, invite_link=invite_link, access_hash=access_hash
+                        )
                     except Exception:
                         LOG.warning("Could not refresh invite link for mapped destination %s", destination)
 
@@ -277,8 +308,13 @@ class HanimeNewWorker:
                 # same account for mapped/private channels, and warm its peer cache
                 # from dialogs so retries survive Heroku dyno restarts.
                 prefer_user = bool(created_by_user or mapping)
-                channel_sender, destination = await self._prepare_channel_sender(
-                    destination, prefer_user
+                channel_sender, destination, access_hash = await self._prepare_channel_sender(
+                    destination, prefer_user, access_hash
+                )
+                # Persist a recovered peer hash too, so the next retry or dyno
+                # restart never depends on a transient MemoryStorage cache.
+                await self.db.save_mapping(
+                    key, destination, invite_link=invite_link, access_hash=access_hash
                 )
 
                 async def post_priority_sticker(target: str, sender) -> None:
