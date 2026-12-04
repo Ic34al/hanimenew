@@ -1,4 +1,4 @@
-# Python migration runtime. WatchHentai API supplies direct MP4 media sources.
+# Python migration runtime. HentaiHaven is the sole media source.
 pyrofork>=2.2.0
 tgcrypto>=1.2.5
 motor>=3.6.0
